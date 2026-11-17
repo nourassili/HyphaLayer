@@ -6,6 +6,8 @@ import type { PdfHint, PdfResult } from "./types.ts";
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 /** Text is only looked for on the first few pages; that is enough to tell a text PDF from a scan. */
 const TEXT_PAGES = 3;
+/** How much of that text is kept for a later review step. */
+const MAX_TEXT_SAMPLE = 4_000;
 /** Fewer non-space characters than this on the sampled pages counts as "no text". */
 const MIN_TEXT_CHARS = 25;
 /** A file not modified for this long is flagged as a possible archive candidate. */
@@ -26,6 +28,8 @@ export interface PdfAnalysis {
   title: string | null;
   lang: string | null;
   hasText: boolean;
+  /** Text from the first pages, capped. Empty when there is none. */
+  textSample: string;
   encrypted: boolean;
   /** ISO date from the PDF's own modification date, if present. */
   modified: string | null;
@@ -62,20 +66,21 @@ export async function analyzePdf(bytes: Uint8Array): Promise<PdfAnalysis> {
   const title = safe(() => doc.getTitle()?.trim() || null);
 
   const encrypted = doc.isEncrypted;
-  const hasText = encrypted ? false : await sampleHasText(bytes);
+  const sampled = encrypted ? { hasText: false, sample: "" } : await sampleText(bytes);
 
   return {
     pages: doc.getPageCount(),
     tagged: marked && hasStructTree,
     title: title ?? null,
     lang: lang ?? null,
-    hasText,
+    hasText: sampled.hasText,
+    textSample: sampled.sample,
     encrypted,
     modified: modified && !Number.isNaN(modified.getTime()) ? modified.toISOString() : null,
   };
 }
 
-async function sampleHasText(bytes: Uint8Array): Promise<boolean> {
+async function sampleText(bytes: Uint8Array): Promise<{ hasText: boolean; sample: string }> {
   // Loaded on demand: pdf.js is large and only needed when PDFs are inspected.
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   // pdf.js takes ownership of the buffer it is given, so hand it a copy.
@@ -88,17 +93,24 @@ async function sampleHasText(bytes: Uint8Array): Promise<boolean> {
   const pdf = await task.promise;
   try {
     let chars = 0;
+    const parts: string[] = [];
+    let sampleLen = 0;
     const last = Math.min(pdf.numPages, TEXT_PAGES);
     for (let n = 1; n <= last; n++) {
       const page = await pdf.getPage(n);
       const content = await page.getTextContent();
       for (const item of content.items) {
-        if ("str" in item) chars += item.str.replace(/\s+/g, "").length;
+        if (!("str" in item)) continue;
+        chars += item.str.replace(/\s+/g, "").length;
+        if (sampleLen < MAX_TEXT_SAMPLE) {
+          parts.push(item.str);
+          sampleLen += item.str.length;
+        }
       }
       page.cleanup();
-      if (chars >= MIN_TEXT_CHARS) return true;
     }
-    return chars >= MIN_TEXT_CHARS;
+    const sample = parts.join(" ").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT_SAMPLE);
+    return { hasText: chars >= MIN_TEXT_CHARS, sample };
   } finally {
     await task.destroy();
   }
@@ -191,6 +203,7 @@ export async function inspectPdf(
       title: analysis.title,
       lang: analysis.lang,
       hasText: analysis.hasText,
+      textSample: analysis.textSample,
       modified,
       archiveCandidate: isOld(modified, opts.now),
     };

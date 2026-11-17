@@ -16,6 +16,18 @@ export interface Violation {
   landmark: Landmark | null;
 }
 
+export interface ImageEvidence {
+  src: string;
+  /** Null when the attribute is missing. An empty string is an explicit blank alt. */
+  alt: string | null;
+}
+
+export interface NamedControl {
+  /** Accessible name as read from aria-label, visible text, or title. */
+  name: string;
+  href?: string;
+}
+
 export interface PageResult {
   url: string;
   title: string;
@@ -24,6 +36,13 @@ export interface PageResult {
   platform: string | null;
   pdfLinks: string[];
   violations: Violation[];
+  /** Capped accessibility tree. Saved so a later review step can judge meaning. */
+  tree?: string;
+  images?: ImageEvidence[];
+  links?: NamedControl[];
+  buttons?: NamedControl[];
+  /** File name of the full-page screenshot, inside evidenceDir. */
+  screenshot?: string;
 }
 
 export interface SkippedPage {
@@ -79,6 +98,8 @@ export interface PdfResult {
   lang?: string | null;
   /** Extractable text found on the first pages. */
   hasText?: boolean;
+  /** Text from the first pages, capped. Empty when the file is a scan or encrypted. */
+  textSample?: string;
   /** ISO date from the PDF's modification date or the Last-Modified header. */
   modified?: string | null;
   /** True when the file looks old. A hint only; the archive exception depends on more than age. */
@@ -100,5 +121,7 @@ export interface ScanSummary {
   pdfsNotInspected: number;
   /** URLs still waiting when the page limit was reached. Absent on scans saved before this field existed. */
   unscanned?: number;
+  /** Directory of full-page screenshots, when the crawl was asked to save them. */
+  evidenceDir?: string;
   findings: Finding[];
 }

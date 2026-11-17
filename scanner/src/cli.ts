@@ -63,6 +63,7 @@ async function main() {
     }
   }
 
+  const out = values.out!;
   const summary = await crawl({
     startUrl: url,
     maxPages,
@@ -71,8 +72,8 @@ async function main() {
     seeds: values.seed,
     sitemap: values.sitemap,
     maxPdfs: values["skip-pdfs"] ? undefined : maxPdfs,
+    evidenceDir: out.replace(/\.html?$/i, "") + "-evidence",
   });
-  const out = values.out!;
   await mkdir(dirname(out), { recursive: true });
   const comparison = previous ? compareScans(previous, summary) : undefined;
   await writeFile(out, renderReport(summary, { comparison }), "utf8");
@@ -87,6 +88,7 @@ async function main() {
       `${summary.skipped.length} skipped, ${summary.pdfLinks.length} PDF(s) found` +
       (summary.pdfsInspected ? `, ${summary.pdfs.length} analyzed` : "") +
       `. Report: ${out}, data: ${jsonPath}` +
+      (summary.evidenceDir ? `, screenshots: ${summary.evidenceDir}` : "") +
       (comparison
         ? `. Since last scan: ${comparison.added.length} new, ${comparison.fixed.length} fixed, ${comparison.unchanged.length} unchanged.`
         : "."),

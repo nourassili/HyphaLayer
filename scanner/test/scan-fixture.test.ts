@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -106,6 +107,25 @@ test("PDFs are downloaded and triaged", () => {
   assert.equal(byPath["/docs/agenda.pdf"].hint, "untagged");
   assert.equal(byPath["/DocumentCenter/View/12/Budget-2025"].hint, "verify");
   assert.equal(byPath["/docs/agenda.pdf"].pages, 1);
+  assert.match(byPath["/docs/agenda.pdf"].textSample ?? "", /city council/);
+});
+
+test("each page keeps an accessibility tree, image text, and link names", () => {
+  const home = summary.pages[0];
+  assert.match(home.tree ?? "", /Fixture home/);
+  assert.ok(home.images?.some((img) => img.alt === null));
+  assert.ok(home.links?.some((link) => link.name.includes("Council agenda")));
+  assert.ok(home.buttons?.some((button) => button.name === ""));
+});
+
+test("a screenshot is written when an evidence directory is set", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scan-evidence-"));
+  const s = await crawl({ startUrl: `${baseUrl}/`, maxPages: 1, delayMs: 0, evidenceDir: dir });
+  const file = s.pages[0].screenshot;
+  assert.ok(file);
+  const info = await stat(join(dir, file!));
+  assert.ok(info.size > 100);
+  assert.equal(s.evidenceDir, dir);
 });
 
 test("report renders the draft banner, findings, and PDFs", () => {
