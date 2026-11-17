@@ -1,6 +1,6 @@
 import type { Comparison } from "./compare.ts";
 import { PDF_HINT_LABELS, structureLabel } from "./pdf.ts";
-import type { Finding, Impact, PdfHint, PdfResult, ScanSummary } from "./types.ts";
+import type { Finding, Impact, PdfHint, PdfResult, ScanReview, ScanSummary } from "./types.ts";
 
 export function escapeHtml(s: string): string {
   return s
@@ -296,6 +296,27 @@ ${c.fixed.length ? `<h3>Fixed since last scan</h3>${findingListHtml(c.fixed)}` :
 ${c.newPdfs.length ? `<h3>New PDFs</h3><ul>${c.newPdfs.map((u) => `<li>${escapeHtml(u)}</li>`).join("")}</ul>` : ""}`;
 }
 
+/** Model notes, kept apart from the automated findings. */
+export function reviewHtml(review?: ScanReview, error?: string): string {
+  if (!review && !error) return "";
+  const notes = review?.notes.length
+    ? `<ul>${review.notes
+        .map(
+          (n) =>
+            `<li><strong>${escapeHtml(n.kind)}</strong> ${escapeHtml(n.url)} (${escapeHtml(n.confidence)}): ${escapeHtml(n.text)}</li>`,
+        )
+        .join("")}</ul>`
+    : "<p>No notes returned.</p>";
+  const omitted = review && review.omitted > 0 ? `<p>${review.omitted} pages or PDFs were left out of the review because of the cap.</p>` : "";
+  const failed = error ? `<p class="note">The review request failed: ${escapeHtml(error)}</p>` : "";
+  return `
+<h2>Model notes</h2>
+<p class="banner"><strong>Not a conformance finding.</strong> These sentences are a model's reading of the saved evidence${review ? ` (${escapeHtml(review.model)})` : ""}. A person still decides what to fix.</p>
+${failed}
+${review ? notes : ""}
+${omitted}`;
+}
+
 export interface RenderOptions {
   /** Differences from a previous scan, shown after the summary. */
   comparison?: Comparison;
@@ -355,6 +376,7 @@ export function renderReport(s: ScanSummary, opts: RenderOptions = {}): string {
 </ul>
 ${summaryHtml(s)}
 ${opts.comparison ? comparisonHtml(opts.comparison) : ""}
+${reviewHtml(s.review, s.reviewError)}
 
 <h2>Sitewide findings (template)</h2>
 ${sitewide.length ? sitewide.map(findingHtml).join("") : "<p>None.</p>"}
