@@ -1,6 +1,6 @@
 import type { APIRequestContext } from "playwright";
-import { PDFBool, PDFDict, PDFDocument, PDFName, PDFString, PDFHexString } from "pdf-lib";
-import type { PdfHint, PdfResult } from "./types.ts";
+import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, PDFHexString } from "pdf-lib";
+import type { PdfHint, PdfResult, PdfStructure } from "./types.ts";
 
 /** Files larger than this are listed but not downloaded. */
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
@@ -12,6 +12,9 @@ const MAX_TEXT_SAMPLE = 4_000;
 const MIN_TEXT_CHARS = 25;
 /** A file not modified for this long is flagged as a possible archive candidate. */
 const ARCHIVE_AGE_YEARS = 3;
+const MAX_STRUCT_NODES = 2_000;
+const MAX_STRUCT_DEPTH = 12;
+const MAX_HEADINGS = 20;
 
 export const PDF_HINT_LABELS: Record<PdfHint, string> = {
   scanned: "Scanned image, needs OCR then tagging",
@@ -30,6 +33,7 @@ export interface PdfAnalysis {
   hasText: boolean;
   /** Text from the first pages, capped. Empty when there is none. */
   textSample: string;
+  structure: PdfStructure;
   encrypted: boolean;
   /** ISO date from the PDF's own modification date, if present. */
   modified: string | null;
@@ -48,7 +52,70 @@ function decodeText(value: unknown): string | null {
     const text = value.decodeText().trim();
     return text || null;
   }
+  if (value instanceof PDFName) {
+    const text = value.decodeText().replace(/^\//, "").trim();
+    return text || null;
+  }
   return null;
+}
+
+export function emptyStructure(): PdfStructure {
+  return { headings: [], tables: 0, headerCells: 0, figures: 0, figuresWithAlt: 0 };
+}
+
+/** A short line for the report. Empty structure is still a finding: the file has no headings or figures to read. */
+export function structureLabel(s: PdfStructure): string {
+  if (s.headings.length === 0 && s.tables === 0 && s.figures === 0) return "No headings, tables, or figures";
+  const parts: string[] = [];
+  if (s.headings.length) parts.push(s.headings.slice(0, 6).join(", "));
+  parts.push(`${s.tables} ${s.tables === 1 ? "table" : "tables"}`);
+  if (s.tables > 0 && s.headerCells === 0) parts.push("no header cells");
+  const figures = `${s.figures} ${s.figures === 1 ? "figure" : "figures"}`;
+  parts.push(s.figures > 0 ? `${figures}, ${s.figuresWithAlt} with alt` : figures);
+  return parts.join("; ");
+}
+
+/** Walk the structure tree. Stops early on a huge or cyclic tree so one bad file cannot hang the scan. */
+export function readStructure(doc: PDFDocument): PdfStructure {
+  const acc = emptyStructure();
+  const root = safe(() => doc.catalog.lookup(PDFName.of("StructTreeRoot")));
+  if (!(root instanceof PDFDict)) return acc;
+  walkStruct(root, doc, acc, 0, new Set());
+  return acc;
+}
+
+function walkStruct(node: unknown, doc: PDFDocument, acc: PdfStructure, depth: number, seen: Set<string>): void {
+  if (node == null || depth > MAX_STRUCT_DEPTH || seen.size > MAX_STRUCT_NODES) return;
+  if (node instanceof PDFRef) {
+    const key = node.toString();
+    if (seen.has(key)) return;
+    seen.add(key);
+    walkStruct(safe(() => doc.context.lookup(node)), doc, acc, depth, seen);
+    return;
+  }
+  if (node instanceof PDFArray) {
+    for (let i = 0; i < node.size(); i++) walkStruct(safe(() => node.lookup(i)), doc, acc, depth + 1, seen);
+    return;
+  }
+  if (!(node instanceof PDFDict)) return;
+  const type = decodeText(safe(() => node.get(PDFName.of("S"))));
+  if (type && /^H[1-6]$/.test(type) && acc.headings.length < MAX_HEADINGS) {
+    const text = textOf(doc, safe(() => node.lookup(PDFName.of("ActualText"))));
+    acc.headings.push(text ? `${type}: ${text.slice(0, 80)}` : type);
+  }
+  if (type === "Table") acc.tables++;
+  if (type === "TH") acc.headerCells++;
+  if (type === "Figure") {
+    acc.figures++;
+    const alt = textOf(doc, safe(() => node.lookup(PDFName.of("Alt")))) ?? textOf(doc, safe(() => node.lookup(PDFName.of("ActualText"))));
+    if (alt) acc.figuresWithAlt++;
+  }
+  walkStruct(safe(() => node.lookup(PDFName.of("K"))), doc, acc, depth + 1, seen);
+}
+
+function textOf(doc: PDFDocument, value: unknown): string | null {
+  if (value instanceof PDFRef) return textOf(doc, safe(() => doc.context.lookup(value)));
+  return decodeText(value);
 }
 
 /** Read structure facts from the document catalog and sample the text of the first pages. */
@@ -75,6 +142,7 @@ export async function analyzePdf(bytes: Uint8Array): Promise<PdfAnalysis> {
     lang: lang ?? null,
     hasText: sampled.hasText,
     textSample: sampled.sample,
+    structure: encrypted ? emptyStructure() : readStructure(doc),
     encrypted,
     modified: modified && !Number.isNaN(modified.getTime()) ? modified.toISOString() : null,
   };
@@ -204,6 +272,7 @@ export async function inspectPdf(
       lang: analysis.lang,
       hasText: analysis.hasText,
       textSample: analysis.textSample,
+      structure: analysis.structure,
       modified,
       archiveCandidate: isOld(modified, opts.now),
     };

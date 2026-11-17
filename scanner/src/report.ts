@@ -1,5 +1,5 @@
 import type { Comparison } from "./compare.ts";
-import { PDF_HINT_LABELS } from "./pdf.ts";
+import { PDF_HINT_LABELS, structureLabel } from "./pdf.ts";
 import type { Finding, Impact, PdfHint, PdfResult, ScanSummary } from "./types.ts";
 
 export function escapeHtml(s: string): string {
@@ -217,6 +217,7 @@ function pdfRow(p: PdfResult): string {
     <td>${escapeHtml(p.title ?? "")}</td>
     <td>${escapeHtml(p.lang ?? "")}</td>
     <td>${escapeHtml(p.modified?.slice(0, 10) ?? "")}</td>
+    <td>${p.structure ? escapeHtml(structureLabel(p.structure)) : ""}</td>
     <td>${triage}</td>
     <td>${old}</td>
   </tr>`;
@@ -239,7 +240,7 @@ function pdfsHtml(s: ScanSummary): string {
   <caption>PDFs analyzed</caption>
   <thead><tr>
     <th scope="col">File</th><th scope="col">Pages</th><th scope="col">Size</th><th scope="col">Has text</th><th scope="col">Tagged</th>
-    <th scope="col">Title</th><th scope="col">Language</th><th scope="col">Modified</th><th scope="col">Triage hint</th><th scope="col">Age</th>
+    <th scope="col">Title</th><th scope="col">Language</th><th scope="col">Modified</th><th scope="col">Structure</th><th scope="col">Triage hint</th><th scope="col">Age</th>
   </tr></thead>
   <tbody>${s.pdfs.map(pdfRow).join("")}</tbody>
 </table>
