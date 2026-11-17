@@ -53,6 +53,7 @@ test("analyzePdf reads tagging, title, language, page count and text", async () 
   assert.equal(a.title, "Agenda");
   assert.equal(a.lang, "en-US");
   assert.equal(a.hasText, true);
+  assert.match(a.textSample, /city council/);
   assert.equal(triage(a), "verify");
 
   const plain = await analyzePdf(await textPdf());
@@ -64,6 +65,7 @@ test("analyzePdf reads tagging, title, language, page count and text", async () 
 test("triage: a page with no text is a scan, missing language is incomplete", async () => {
   const blank = await analyzePdf(await makePdf());
   assert.equal(blank.hasText, false);
+  assert.equal(blank.textSample, "");
   assert.equal(triage(blank), "scanned");
 
   const noLang = await analyzePdf(await textPdf({ tagged: true, title: "Agenda" }));

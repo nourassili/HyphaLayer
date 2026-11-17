@@ -1,3 +1,5 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { chromium } from "playwright";
 import type { APIRequestContext } from "playwright";
 import { scanPage } from "./scan.ts";
@@ -23,6 +25,19 @@ export interface CrawlOptions {
   sitemap?: boolean;
   /** When set, download and analyze up to this many PDFs. Left unset, PDFs are only listed. */
   maxPdfs?: number;
+  /** When set, write one full-page screenshot per scanned page into this directory. */
+  evidenceDir?: string;
+}
+
+/** A short file name for a page screenshot. */
+export function screenshotName(index: number, url: string): string {
+  let slug = "page";
+  try {
+    slug = new URL(url).pathname.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 40) || "page";
+  } catch {
+    slug = "page";
+  }
+  return `${String(index + 1).padStart(3, "0")}-${slug}.png`;
 }
 
 /** Normalize a link: drop the hash, return null for anything off-origin or non-http. */
@@ -152,6 +167,8 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   const timeout = opts.timeoutMs ?? 30_000;
   const maxVerify = opts.maxVerify ?? 100;
 
+  if (opts.evidenceDir) await mkdir(opts.evidenceDir, { recursive: true });
+
   const browser = await chromium.launch();
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -276,7 +293,8 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
           }
         }
 
-        pages.push(await scanPage(page, page.url(), pagePdfs));
+        const shot = opts.evidenceDir ? join(opts.evidenceDir, screenshotName(pages.length, page.url())) : undefined;
+        pages.push(await scanPage(page, page.url(), pagePdfs, shot));
       } catch (err) {
         skipped.push({ url, reason: err instanceof Error ? err.message.split("\n")[0] : String(err) });
       }
@@ -307,6 +325,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
     pdfs: pdfResults,
     pdfsNotInspected,
     unscanned: pending(),
+    evidenceDir: opts.evidenceDir,
     findings: groupFindings(pages),
   };
 }
