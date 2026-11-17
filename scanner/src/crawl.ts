@@ -16,7 +16,10 @@ export interface CrawlOptions {
   maxVerify?: number;
   /** Extra pages to scan right after the start page, e.g. "/pay-a-bill". Relative URLs resolve against the start URL. */
   seeds?: string[];
-  /** Read the site's sitemap. Pages that look like key resident services are scanned early, the rest fill any spare budget. */
+  /**
+   * Read the site's sitemap. URLs found only there are scanned after links from pages that loaded.
+   * Key resident-service URLs come before the rest of the sitemap, and only fill spare budget.
+   */
   sitemap?: boolean;
   /** When set, download and analyze up to this many PDFs. Left unset, PDFs are only listed. */
   maxPdfs?: number;
@@ -154,8 +157,10 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   const page = await context.newPage();
 
   const queue: string[] = [normalizeLink(start.href, start.href, origin)!];
-  /** Pages from the sitemap that are not obviously key services; scanned only when the queue runs dry. */
-  const fallback: string[] = [];
+  /** Sitemap URLs for resident services. Scanned only after links from pages that loaded. */
+  const sitemapKey: string[] = [];
+  /** Other sitemap URLs. Scanned last, and only while the page budget remains. */
+  const sitemapRest: string[] = [];
   const seen = new Set(queue);
   const pages: PageResult[] = [];
   const skipped: SkippedPage[] = [];
@@ -164,6 +169,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   let verifyRequests = 0;
   const pdfResults: PdfResult[] = [];
   let pdfsNotInspected = 0;
+  const pending = () => queue.length + sitemapKey.length + sitemapRest.length;
 
   try {
     for (const seed of opts.seeds ?? []) {
@@ -183,13 +189,51 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
           pdfs.add(link.url);
         } else if (link.kind === "page" && !seen.has(link.url)) {
           seen.add(link.url);
-          (isKeyPage(link.url) ? queue : fallback).push(link.url);
+          (isKeyPage(link.url) ? sitemapKey : sitemapRest).push(link.url);
         }
       }
     }
 
-    while ((queue.length > 0 || fallback.length > 0) && pages.length < opts.maxPages) {
-      const url = (queue.shift() ?? fallback.shift())!;
+    // Links discovered on a loaded page are inserted here, after the start page and seeds,
+    // and ahead of ordinary discovered links. Sitemap URLs stay in their own lists.
+    let liveAt = queue.length;
+
+    const pullWaiting = (url: string): boolean => {
+      for (const list of [sitemapKey, sitemapRest]) {
+        const i = list.indexOf(url);
+        if (i !== -1) {
+          list.splice(i, 1);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const enqueueLive = (url: string) => {
+      if (isKeyPage(url)) {
+        queue.splice(liveAt, 0, url);
+        liveAt++;
+      } else {
+        queue.push(url);
+      }
+    };
+
+    // A link on a page that loaded is real navigation. Prefer it over a sitemap URL
+    // that may 404, which is common on municipal sites with stale flat sitemaps.
+    const considerPage = (url: string) => {
+      if (seen.has(url)) {
+        if (pullWaiting(url)) enqueueLive(url);
+        return;
+      }
+      seen.add(url);
+      enqueueLive(url);
+    };
+
+    while (pending() > 0 && pages.length < opts.maxPages) {
+      const fromQueue = queue.length > 0;
+      const url = (queue.shift() ?? sitemapKey.shift() ?? sitemapRest.shift())!;
+      // The shifted URL sat before the discovery point. Keep that point lined up.
+      if (fromQueue && liveAt > 0) liveAt--;
       try {
         const response = await page.goto(url, { waitUntil: "load", timeout });
         const type = response?.headers()["content-type"] ?? "";
@@ -212,10 +256,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
             pdfs.add(link.url);
             pagePdfs.push(link.url);
           } else if (link.kind === "page") {
-            if (!seen.has(link.url)) {
-              seen.add(link.url);
-              queue.push(link.url);
-            }
+            considerPage(link.url);
           } else if (link.kind === "candidate") {
             let kind = probed.get(link.url);
             if (kind === undefined) {
@@ -230,11 +271,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
               pagePdfs.push(link.url);
             } else if (kind === "html" && link.sameOrigin) {
               // A folder or listing page rather than a file: crawl it like any other page.
-              const normalized = normalizeLink(link.url, link.url, origin)!;
-              if (!seen.has(normalized)) {
-                seen.add(normalized);
-                queue.push(normalized);
-              }
+              considerPage(normalizeLink(link.url, link.url, origin)!);
             }
           }
         }
@@ -243,7 +280,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
       } catch (err) {
         skipped.push({ url, reason: err instanceof Error ? err.message.split("\n")[0] : String(err) });
       }
-      if ((queue.length > 0 || fallback.length > 0) && pages.length < opts.maxPages) await sleep(opts.delayMs);
+      if (pending() > 0 && pages.length < opts.maxPages) await sleep(opts.delayMs);
     }
 
     if (opts.maxPdfs !== undefined) {
@@ -269,6 +306,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
     pdfsInspected: opts.maxPdfs !== undefined,
     pdfs: pdfResults,
     pdfsNotInspected,
+    unscanned: pending(),
     findings: groupFindings(pages),
   };
 }

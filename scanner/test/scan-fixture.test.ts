@@ -128,14 +128,22 @@ test("a seed outside the site is reported, not crawled", async () => {
   assert.ok(s.skipped.some((k) => k.reason.includes("seed ignored")));
 });
 
-test("with a sitemap, key service pages are scanned before ordinary ones and the rest only fill spare budget", async () => {
-  // Budget of 3: start page, then the key page from the sitemap, then pages found by following links.
+test("links from loaded pages are scanned before sitemap URLs, key sitemap pages before the rest", async () => {
+  // The home page links to about and contact. "contact" is a key page, so it is scanned before about.
+  // meetings.html is only in the sitemap. A budget of 3 is spent on pages that loaded, not on the sitemap.
   const s = await crawl({ startUrl: `${baseUrl}/`, maxPages: 3, delayMs: 0, sitemap: true });
-  const got = paths(s);
-  assert.equal(got[0], "/");
-  assert.equal(got[1], "/meetings.html"); // "meeting" marks it as a key page
-  assert.ok(!got.includes("/zzz.html")); // sitemap-only, not a key page, budget used up
-  // With room to spare the leftover sitemap page is scanned too.
+  assert.deepEqual(paths(s), ["/", "/contact.html", "/about.html"]);
+  assert.ok((s.unscanned ?? 0) > 0);
+
+  // Spare budget takes the key sitemap page next, and leaves the ordinary sitemap page waiting.
+  const more = await crawl({ startUrl: `${baseUrl}/`, maxPages: 4, delayMs: 0, sitemap: true });
+  const morePaths = paths(more);
+  assert.equal(morePaths[3], "/meetings.html");
+  assert.ok(!morePaths.includes("/zzz.html"));
+
+  // With room to spare the leftover sitemap page is scanned too, after the key one.
   const all = await crawl({ startUrl: `${baseUrl}/`, maxPages: 10, delayMs: 0, sitemap: true });
-  assert.ok(paths(all).includes("/zzz.html"));
+  const allPaths = paths(all);
+  assert.ok(allPaths.includes("/zzz.html"));
+  assert.ok(allPaths.indexOf("/meetings.html") < allPaths.indexOf("/zzz.html"));
 });

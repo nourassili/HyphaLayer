@@ -98,5 +98,7 @@ export interface ScanSummary {
   pdfs: PdfResult[];
   /** PDF links beyond the --max-pdfs limit, which were listed but not analyzed. */
   pdfsNotInspected: number;
+  /** URLs still waiting when the page limit was reached. Absent on scans saved before this field existed. */
+  unscanned?: number;
   findings: Finding[];
 }

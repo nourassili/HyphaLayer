@@ -345,6 +345,7 @@ export function renderReport(s: ScanSummary, opts: RenderOptions = {}): string {
   <li>Site: ${escapeHtml(s.startUrl)}</li>
   <li>Scanned: ${escapeHtml(s.scannedAt)}</li>
   <li>Pages scanned: ${s.pages.length}</li>
+  ${s.unscanned ? `<li>Pages not crawled because of the page limit: ${s.unscanned}</li>` : ""}
   <li>Platform detected: ${s.platform ? escapeHtml(s.platform) : "not detected"}</li>
   <li>Findings: ${s.findings.length} (${sitewide.length} sitewide, ${pageLevel.length} page content)</li>
   <li>PDFs found: ${s.pdfLinks.length}</li>
