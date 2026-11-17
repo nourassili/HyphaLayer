@@ -1,0 +1,274 @@
+import { chromium } from "playwright";
+import type { APIRequestContext } from "playwright";
+import { scanPage } from "./scan.ts";
+import type { PageResult, PdfResult, ScanSummary, SkippedPage } from "./types.ts";
+import { groupFindings } from "./group.ts";
+import { inspectPdf } from "./pdf.ts";
+import { pickPlatform } from "./platform.ts";
+import { isKeyPage, loadSitemapUrls } from "./sitemap.ts";
+
+export interface CrawlOptions {
+  startUrl: string;
+  maxPages: number;
+  delayMs: number;
+  timeoutMs?: number;
+  /** Most links that may be checked with a request to see whether they are PDFs. Default 100. */
+  maxVerify?: number;
+  /** Extra pages to scan right after the start page, e.g. "/pay-a-bill". Relative URLs resolve against the start URL. */
+  seeds?: string[];
+  /** Read the site's sitemap. Pages that look like key resident services are scanned early, the rest fill any spare budget. */
+  sitemap?: boolean;
+  /** When set, download and analyze up to this many PDFs. Left unset, PDFs are only listed. */
+  maxPdfs?: number;
+}
+
+/** Normalize a link: drop the hash, return null for anything off-origin or non-http. */
+export function normalizeLink(href: string, base: string, origin: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(href, base);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  if (u.origin !== origin) return null;
+  u.hash = "";
+  // "/docs/index.html" and "/docs/" are the same page; scan it once.
+  u.pathname = u.pathname.replace(/\/index\.html?$/i, "/");
+  return u.href;
+}
+
+export function isPdf(url: string): boolean {
+  try {
+    return new URL(url).pathname.toLowerCase().endsWith(".pdf");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Registrable domain, approximated without a public suffix list:
+ * "www.santafenm.gov" -> "santafenm.gov", "docs.cityof.nm.us" -> "cityof.nm.us".
+ * A two-letter top level with a short label before it ("nm.us", "co.uk")
+ * keeps one more label. IP addresses and single-label hosts are returned whole.
+ */
+export function registrableDomain(host: string): string {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  if (/^[\d.]+$/.test(h) || h.includes(":")) return h;
+  const labels = h.split(".");
+  if (labels.length <= 2) return h;
+  const tld = labels[labels.length - 1];
+  const second = labels[labels.length - 2];
+  const keep = tld.length === 2 && second.length <= 3 ? 3 : 2;
+  return labels.slice(-keep).join(".");
+}
+
+/**
+ * Paths where document management systems serve files without a ".pdf"
+ * extension (CivicPlus "/DocumentCenter/View/123/Budget"), or where uploads
+ * usually live. Such links are checked with a request before being trusted.
+ */
+const DOCUMENT_PATHS = [
+  /\/DocumentCenter\/(?:Home\/)?View\//i,
+  /\/ArchiveCenter\/ViewFile\//i,
+  /\/ImageRepository\/Document/i,
+  /\/media\//i,
+  /\/sites\/[^/]+\/files\//i,
+  /\/wp-content\/uploads\//i,
+];
+
+/** Extensions that are plainly not PDFs, so a request to check them would be wasted. */
+const NOT_PDF_EXTENSION = /\.(?:jpe?g|png|gif|svg|webp|ico|css|js|mp[34]|mov|zip|docx?|xlsx?|pptx?|csv|txt)$/i;
+
+export function isPossibleDocument(url: string): boolean {
+  try {
+    const path = new URL(url).pathname;
+    if (isPdf(url) || NOT_PDF_EXTENSION.test(path)) return false;
+    return DOCUMENT_PATHS.some((re) => re.test(path));
+  } catch {
+    return false;
+  }
+}
+
+export type LinkClass =
+  | { kind: "page"; url: string }
+  | { kind: "pdf"; url: string }
+  | { kind: "candidate"; url: string; sameOrigin: boolean }
+  | { kind: "ignore" };
+
+/**
+ * Decide what a link is. Pages stay on the start origin. Documents may also
+ * live on another host of the same site (files.example.gov, a CDN subdomain).
+ */
+export function classifyLink(href: string, base: string, origin: string): LinkClass {
+  let u: URL;
+  try {
+    u = new URL(href, base);
+  } catch {
+    return { kind: "ignore" };
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return { kind: "ignore" };
+  u.hash = "";
+  const sameOrigin = u.origin === origin;
+  if (!sameOrigin && registrableDomain(u.hostname) !== registrableDomain(new URL(origin).hostname)) {
+    return { kind: "ignore" };
+  }
+  if (isPdf(u.href)) return { kind: "pdf", url: u.href };
+  if (isPossibleDocument(u.href)) return { kind: "candidate", url: u.href, sameOrigin };
+  if (!sameOrigin) return { kind: "ignore" };
+  return { kind: "page", url: normalizeLink(u.href, u.href, origin) ?? u.href };
+}
+
+export type Probe = "pdf" | "html" | "other" | "error";
+
+export function probeKind(headers: Record<string, string>): Probe {
+  const type = (headers["content-type"] ?? "").toLowerCase();
+  const disposition = headers["content-disposition"] ?? "";
+  if (type.includes("application/pdf") || type.includes("application/x-pdf")) return "pdf";
+  if (/filename\*?=.*\.pdf/i.test(disposition)) return "pdf";
+  if (type.includes("html")) return "html";
+  return type ? "other" : "error";
+}
+
+/** Ask the server what a link is. HEAD first; some servers refuse it, so fall back to a one-byte GET. */
+export async function probeDocument(request: APIRequestContext, url: string, timeout: number): Promise<Probe> {
+  const head = await request.fetch(url, { method: "HEAD", timeout, failOnStatusCode: false }).catch(() => null);
+  if (head && head.ok() && head.headers()["content-type"]) return probeKind(head.headers());
+  const get = await request
+    .get(url, { timeout, failOnStatusCode: false, headers: { Range: "bytes=0-0" } })
+    .catch(() => null);
+  if (!get || !get.ok()) return "error";
+  return probeKind(get.headers());
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
+  const start = new URL(opts.startUrl);
+  const origin = start.origin;
+  const timeout = opts.timeoutMs ?? 30_000;
+  const maxVerify = opts.maxVerify ?? 100;
+
+  const browser = await chromium.launch();
+  const context = await browser.newContext();
+  const page = await context.newPage();
+
+  const queue: string[] = [normalizeLink(start.href, start.href, origin)!];
+  /** Pages from the sitemap that are not obviously key services; scanned only when the queue runs dry. */
+  const fallback: string[] = [];
+  const seen = new Set(queue);
+  const pages: PageResult[] = [];
+  const skipped: SkippedPage[] = [];
+  const pdfs = new Set<string>();
+  const probed = new Map<string, Probe>();
+  let verifyRequests = 0;
+  const pdfResults: PdfResult[] = [];
+  let pdfsNotInspected = 0;
+
+  try {
+    for (const seed of opts.seeds ?? []) {
+      const link = classifyLink(seed, start.href, origin);
+      if (link.kind !== "page") {
+        skipped.push({ url: seed, reason: "seed ignored (not a page on this site)" });
+      } else if (!seen.has(link.url)) {
+        seen.add(link.url);
+        queue.push(link.url);
+      }
+    }
+
+    if (opts.sitemap) {
+      for (const loc of await loadSitemapUrls(context.request, origin, timeout)) {
+        const link = classifyLink(loc, start.href, origin);
+        if (link.kind === "pdf") {
+          pdfs.add(link.url);
+        } else if (link.kind === "page" && !seen.has(link.url)) {
+          seen.add(link.url);
+          (isKeyPage(link.url) ? queue : fallback).push(link.url);
+        }
+      }
+    }
+
+    while ((queue.length > 0 || fallback.length > 0) && pages.length < opts.maxPages) {
+      const url = (queue.shift() ?? fallback.shift())!;
+      try {
+        const response = await page.goto(url, { waitUntil: "load", timeout });
+        const type = response?.headers()["content-type"] ?? "";
+        if (response && !response.ok()) {
+          skipped.push({ url, reason: `HTTP ${response.status()}` });
+          continue;
+        }
+        if (type && !type.includes("html")) {
+          skipped.push({ url, reason: `not HTML (${type.split(";")[0]})` });
+          continue;
+        }
+
+        const hrefs = await page.$$eval("a[href]", (as) =>
+          as.map((a) => (a as HTMLAnchorElement).getAttribute("href") ?? ""),
+        );
+        const pagePdfs: string[] = [];
+        for (const href of hrefs) {
+          const link = classifyLink(href, page.url(), origin);
+          if (link.kind === "pdf") {
+            pdfs.add(link.url);
+            pagePdfs.push(link.url);
+          } else if (link.kind === "page") {
+            if (!seen.has(link.url)) {
+              seen.add(link.url);
+              queue.push(link.url);
+            }
+          } else if (link.kind === "candidate") {
+            let kind = probed.get(link.url);
+            if (kind === undefined) {
+              if (verifyRequests >= maxVerify) continue;
+              verifyRequests++;
+              if (opts.delayMs > 0) await sleep(opts.delayMs);
+              kind = await probeDocument(context.request, link.url, timeout);
+              probed.set(link.url, kind);
+            }
+            if (kind === "pdf") {
+              pdfs.add(link.url);
+              pagePdfs.push(link.url);
+            } else if (kind === "html" && link.sameOrigin) {
+              // A folder or listing page rather than a file: crawl it like any other page.
+              const normalized = normalizeLink(link.url, link.url, origin)!;
+              if (!seen.has(normalized)) {
+                seen.add(normalized);
+                queue.push(normalized);
+              }
+            }
+          }
+        }
+
+        pages.push(await scanPage(page, page.url(), pagePdfs));
+      } catch (err) {
+        skipped.push({ url, reason: err instanceof Error ? err.message.split("\n")[0] : String(err) });
+      }
+      if ((queue.length > 0 || fallback.length > 0) && pages.length < opts.maxPages) await sleep(opts.delayMs);
+    }
+
+    if (opts.maxPdfs !== undefined) {
+      const list = [...pdfs].sort();
+      const chosen = list.slice(0, opts.maxPdfs);
+      pdfsNotInspected = list.length - chosen.length;
+      for (const [i, url] of chosen.entries()) {
+        if (i > 0 && opts.delayMs > 0) await sleep(opts.delayMs);
+        pdfResults.push(await inspectPdf(url, context.request, { timeoutMs: timeout }));
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+
+  return {
+    startUrl: start.href,
+    scannedAt: new Date().toISOString(),
+    pages,
+    skipped,
+    platform: pickPlatform(pages.map((p) => p.platform)),
+    pdfLinks: [...pdfs].sort(),
+    pdfsInspected: opts.maxPdfs !== undefined,
+    pdfs: pdfResults,
+    pdfsNotInspected,
+    findings: groupFindings(pages),
+  };
+}

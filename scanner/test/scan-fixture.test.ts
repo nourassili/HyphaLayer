@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { crawl } from "../src/crawl.ts";
+import { renderReport } from "../src/report.ts";
+import type { ScanSummary } from "../src/types.ts";
+import { textPdf } from "./pdf-fixtures.ts";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "site");
+
+let server: Server;
+let baseUrl: string;
+let summary: ScanSummary;
+
+before(async () => {
+  const untaggedPdf = await textPdf();
+  const taggedPdf = await textPdf({ tagged: true, title: "Budget", lang: "en" });
+  server = createServer(async (req, res) => {
+    const path = (req.url ?? "/").split("?")[0];
+    try {
+      // Generated on the fly: a normal .pdf, a document-center link with no extension, and a non-PDF media file.
+      if (path === "/docs/agenda.pdf") {
+        res.writeHead(200, { "content-type": "application/pdf" });
+        res.end(untaggedPdf);
+        return;
+      }
+      if (path === "/DocumentCenter/View/12/Budget-2025") {
+        res.writeHead(200, { "content-type": "application/pdf" });
+        res.end(taggedPdf);
+        return;
+      }
+      if (path === "/sitemap.xml") {
+        const host = `http://${req.headers.host}`;
+        res.writeHead(200, { "content-type": "application/xml" });
+        res.end(
+          `<?xml version="1.0"?><urlset><url><loc>${host}/zzz.html</loc></url>` +
+            `<url><loc>${host}/meetings.html</loc></url><url><loc>${host}/about.html?a=1&amp;b=2</loc></url></urlset>`,
+        );
+        return;
+      }
+      if (path === "/media/banner") {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(Buffer.from("not really a png"));
+        return;
+      }
+      if (path.includes("..")) throw new Error("bad path");
+      const body = await readFile(join(root, path === "/" ? "index.html" : path));
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(body);
+    } catch {
+      res.writeHead(404);
+      res.end("not found");
+    }
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address() as AddressInfo;
+  baseUrl = `http://127.0.0.1:${port}`;
+  summary = await crawl({ startUrl: `${baseUrl}/`, maxPages: 10, delayMs: 0, maxPdfs: 10 });
+});
+
+after(() => {
+  server?.close();
+});
+
+test("crawls the three fixture pages and finds both PDFs, with and without the .pdf extension", () => {
+  assert.equal(summary.pages.length, 3);
+  assert.equal(summary.skipped.length, 0); // the media link is checked, not crawled as a page
+  assert.deepEqual(summary.pdfLinks.map((p) => new URL(p).pathname), [
+    "/DocumentCenter/View/12/Budget-2025",
+    "/docs/agenda.pdf",
+  ]);
+  assert.equal(summary.platform, "CivicPlus"); // the fixture links to a /DocumentCenter/ file
+});
+
+test("the shared nav button collapses into one sitewide finding", () => {
+  const nav = summary.findings.filter((f) => f.ruleId === "button-name");
+  assert.equal(nav.length, 1);
+  assert.equal(nav[0].scope, "sitewide");
+  assert.equal(nav[0].pages.length, 3);
+});
+
+test("repeated footer icon links collapse into one sitewide template finding", () => {
+  const links = summary.findings.filter((f) => f.ruleId === "link-name");
+  assert.equal(links.length, 1);
+  assert.equal(links[0].scope, "sitewide");
+  assert.equal(links[0].landmark, "footer");
+  assert.equal(links[0].pages.length, 3);
+  assert.equal(links[0].instances, 6);
+});
+
+test("the image without alt stays on one page", () => {
+  const img = summary.findings.filter((f) => f.ruleId === "image-alt");
+  assert.equal(img.length, 1);
+  assert.equal(img[0].scope, "page");
+  assert.equal(img[0].pages.length, 1);
+  assert.ok(img[0].pages[0].endsWith("/index.html") || img[0].pages[0].endsWith("/"));
+});
+
+test("PDFs are downloaded and triaged", () => {
+  assert.equal(summary.pdfsInspected, true);
+  const byPath = Object.fromEntries(summary.pdfs.map((p) => [new URL(p.url).pathname, p]));
+  assert.equal(byPath["/docs/agenda.pdf"].hint, "untagged");
+  assert.equal(byPath["/DocumentCenter/View/12/Budget-2025"].hint, "verify");
+  assert.equal(byPath["/docs/agenda.pdf"].pages, 1);
+});
+
+test("report renders the draft banner, findings, and PDFs", () => {
+  const html = renderReport(summary);
+  assert.ok(html.includes("Draft."));
+  assert.ok(html.includes("button-name"));
+  assert.ok(html.includes("agenda.pdf"));
+});
+
+const paths = (s: ScanSummary) => s.pages.map((p) => new URL(p.url).pathname);
+
+test("seed pages are scanned right after the start page, even when nothing links to them", async () => {
+  const s = await crawl({ startUrl: `${baseUrl}/`, maxPages: 2, delayMs: 0, seeds: ["/permits.html"] });
+  assert.deepEqual(paths(s), ["/", "/permits.html"]);
+});
+
+test("a seed outside the site is reported, not crawled", async () => {
+  const s = await crawl({ startUrl: `${baseUrl}/`, maxPages: 1, delayMs: 0, seeds: ["https://elsewhere.example/x"] });
+  assert.deepEqual(paths(s), ["/"]);
+  assert.ok(s.skipped.some((k) => k.reason.includes("seed ignored")));
+});
+
+test("with a sitemap, key service pages are scanned before ordinary ones and the rest only fill spare budget", async () => {
+  // Budget of 3: start page, then the key page from the sitemap, then pages found by following links.
+  const s = await crawl({ startUrl: `${baseUrl}/`, maxPages: 3, delayMs: 0, sitemap: true });
+  const got = paths(s);
+  assert.equal(got[0], "/");
+  assert.equal(got[1], "/meetings.html"); // "meeting" marks it as a key page
+  assert.ok(!got.includes("/zzz.html")); // sitemap-only, not a key page, budget used up
+  // With room to spare the leftover sitemap page is scanned too.
+  const all = await crawl({ startUrl: `${baseUrl}/`, maxPages: 10, delayMs: 0, sitemap: true });
+  assert.ok(paths(all).includes("/zzz.html"));
+});

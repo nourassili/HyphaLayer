@@ -1,0 +1,23 @@
+{
+  "name": "accessibility-scanner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Draft WCAG 2.1 AA scanner: crawls a public site, runs axe-core, groups repeated failures, writes an HTML report.",
+  "scripts": {
+    "scan": "tsx src/cli.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "playwright": "^1.49.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
