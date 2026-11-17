@@ -62,6 +62,18 @@ test("analyzePdf reads tagging, title, language, page count and text", async () 
   assert.equal(triage(plain), "untagged");
 });
 
+test("readStructure counts headings, tables, header cells, and figure alt text", async () => {
+  const a = await analyzePdf(await textPdf({ withStructure: true, title: "Agenda", lang: "en" }));
+  assert.deepEqual(a.structure.headings, ["H1: Agenda"]);
+  assert.equal(a.structure.tables, 1);
+  assert.equal(a.structure.headerCells, 1);
+  assert.equal(a.structure.figures, 2);
+  assert.equal(a.structure.figuresWithAlt, 1);
+
+  const plain = await analyzePdf(await textPdf());
+  assert.deepEqual(plain.structure, { headings: [], tables: 0, headerCells: 0, figures: 0, figuresWithAlt: 0 });
+});
+
 test("triage: a page with no text is a scan, missing language is incomplete", async () => {
   const blank = await analyzePdf(await makePdf());
   assert.equal(blank.hasText, false);

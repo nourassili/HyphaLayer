@@ -77,6 +77,16 @@ export interface Finding {
   scope: "sitewide" | "page";
 }
 
+/** What the PDF structure tree says. Counts only; a person still checks reading order. */
+export interface PdfStructure {
+  /** Structure roles such as "H1" or "H1: Agenda", capped. */
+  headings: string[];
+  tables: number;
+  headerCells: number;
+  figures: number;
+  figuresWithAlt: number;
+}
+
 /** Rule-based first guess about a PDF. A person makes the archive, remove, web page or fix decision. */
 export type PdfHint =
   | "scanned" // no extractable text: image-only, needs OCR before it can be tagged
@@ -100,6 +110,8 @@ export interface PdfResult {
   hasText?: boolean;
   /** Text from the first pages, capped. Empty when the file is a scan or encrypted. */
   textSample?: string;
+  /** Headings, tables, and figures read from the structure tree. */
+  structure?: PdfStructure;
   /** ISO date from the PDF's modification date or the Last-Modified header. */
   modified?: string | null;
   /** True when the file looks old. A hint only; the archive exception depends on more than age. */
