@@ -135,5 +135,24 @@ export interface ScanSummary {
   unscanned?: number;
   /** Directory of full-page screenshots, when the crawl was asked to save them. */
   evidenceDir?: string;
+  /** Present only when a model reviewed the saved evidence. */
+  review?: ScanReview;
+  /** Set when a review was requested and the model call failed. The scan itself still succeeded. */
+  reviewError?: string;
   findings: Finding[];
+}
+
+export interface ReviewNote {
+  url: string;
+  kind: "page" | "pdf";
+  /** One sentence. A judgment about the evidence, not a conformance claim. */
+  text: string;
+  confidence: "high" | "low";
+}
+
+export interface ScanReview {
+  model: string;
+  notes: ReviewNote[];
+  /** Pages and PDFs left out of the request because of the cap. */
+  omitted: number;
 }

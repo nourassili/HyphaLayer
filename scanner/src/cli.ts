@@ -4,11 +4,12 @@ import { parseArgs } from "node:util";
 import { compareScans, parseScan, serializeScan } from "./compare.ts";
 import { crawl } from "./crawl.ts";
 import { renderReport } from "./report.ts";
+import { loadEnvFile, reviewScan } from "./review.ts";
 
 const USAGE =
   "Usage: npm run scan -- <url> [--max-pages 30] [--out reports/report.html] [--delay-ms 1000]\n" +
   "                       [--skip-pdfs] [--max-pdfs 100] [--max-verify 100]\n" +
-  "                       [--seed <url>]... [--sitemap] [--json <path>] [--compare previous.json]";
+  "                       [--seed <url>]... [--sitemap] [--json <path>] [--compare previous.json] [--skip-review]";
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -24,6 +25,7 @@ async function main() {
       sitemap: { type: "boolean", default: false },
       json: { type: "string" },
       compare: { type: "string" },
+      "skip-review": { type: "boolean", default: false },
     },
   });
 
@@ -63,6 +65,12 @@ async function main() {
     }
   }
 
+  try {
+    loadEnvFile(await readFile(".env", "utf8"));
+  } catch {
+    // No .env file. The review step stays off unless OPENAI_API_KEY is already set.
+  }
+
   const out = values.out!;
   const summary = await crawl({
     startUrl: url,
@@ -76,6 +84,13 @@ async function main() {
   });
   await mkdir(dirname(out), { recursive: true });
   const comparison = previous ? compareScans(previous, summary) : undefined;
+  if (!values["skip-review"]) {
+    try {
+      summary.review = await reviewScan(summary);
+    } catch (err) {
+      summary.reviewError = err instanceof Error ? err.message.split("\n")[0] : String(err);
+    }
+  }
   await writeFile(out, renderReport(summary, { comparison }), "utf8");
 
   // Saved next to the report so next month's scan can be compared with --compare.
@@ -89,6 +104,7 @@ async function main() {
       (summary.pdfsInspected ? `, ${summary.pdfs.length} analyzed` : "") +
       `. Report: ${out}, data: ${jsonPath}` +
       (summary.evidenceDir ? `, screenshots: ${summary.evidenceDir}` : "") +
+      (summary.review ? `, review notes: ${summary.review.notes.length}` : summary.reviewError ? `, review failed: ${summary.reviewError}` : "") +
       (comparison
         ? `. Since last scan: ${comparison.added.length} new, ${comparison.fixed.length} fixed, ${comparison.unchanged.length} unchanged.`
         : "."),
