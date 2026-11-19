@@ -188,6 +188,77 @@ test("a decision can be set, filtered, exported, and survives re-analysis", asyn
   });
 });
 
+test("the worker can store a model suggestion without recording a decision", async () => {
+  const storage = new MemoryStorage();
+  await uploadBatch(storage, [{ url: A }], await fakeFetch());
+  await processQueue(storage, undefined, async () => ({ decision: "keep", text: "Leave it.", confidence: "low", model: "test" }));
+  const rec = (await readRecord(storage, documentId(A)))!;
+  assert.equal(rec.status, "analyzed");
+  assert.equal(rec.suggestion?.decision, "keep");
+  assert.equal(rec.suggestion?.text, "Leave it.");
+  assert.equal(rec.decision, undefined);
+});
+
+test("a suggestion waits for approval and the report then shows that approval", async () => {
+  const storage = new MemoryStorage();
+  const fetchOne = await fakeFetch();
+  const server = createApp({
+    writeCode: "secret",
+    storage,
+    openFetcher: async () => ({ fetchOne, close: async () => {} }),
+    suggestDecision: async () => ({ decision: "archive", text: "Old agenda.", confidence: "high", model: "test-model" }),
+    runScan: async () => ({
+      startUrl: "https://example.test/",
+      scannedAt: "2026-11-19T15:00:00.000Z",
+      pages: [],
+      skipped: [],
+      platform: null,
+      pdfLinks: [A],
+      pdfsInspected: true,
+      pdfs: [{ url: A, hint: "untagged" }],
+      pdfsNotInspected: 0,
+      findings: [],
+    }),
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const login = await fetch(`${base}/api/auth`, { method: "POST", body: JSON.stringify({ code: "secret" }) });
+    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const h = { Cookie: cookie, "Content-Type": "application/json" };
+    await fetch(`${base}/api/documents/batch`, { method: "POST", headers: h, body: JSON.stringify({ urls: [A] }) });
+    await processQueue(storage);
+    const id = documentId(A);
+
+    const suggested = await fetch(`${base}/api/documents/${id}/suggest`, { method: "POST", headers: h, body: "{}" });
+    const body = (await suggested.json()) as { data: { decision: string; suggestion: { decision: string; text: string } } };
+    assert.equal(suggested.status, 200);
+    assert.equal(body.data.decision, "undecided");
+    assert.equal(body.data.suggestion.decision, "archive");
+    assert.equal(body.data.suggestion.text, "Old agenda.");
+
+    const started = (await (await fetch(`${base}/api/scans`, { method: "POST", headers: h, body: JSON.stringify({ url: "https://example.test/" }) })).json()) as { data: { id: string } };
+    let share = "";
+    for (let i = 0; i < 20 && !share; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      const scan = (await (await fetch(`${base}/api/scans/${started.data.id}`, { headers: { Cookie: cookie } })).json()) as { data: { status: string; shareToken?: string } };
+      if (scan.data.status === "done") share = scan.data.shareToken ?? "";
+    }
+    const before = await (await fetch(`${base}/r/${share}`)).text();
+    assert.match(before, /Undecided/);
+    assert.match(before, /Old agenda/);
+    assert.equal(before.includes("approved the suggestion"), false);
+
+    const approved = await fetch(`${base}/api/documents/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ decision: "archive", decisionNote: "Old agenda." }) });
+    assert.equal(approved.status, 200);
+    const after = await (await fetch(`${base}/r/${share}`)).text();
+    assert.match(after, /Archive \(approved the suggestion\)/);
+    assert.match(after, /Old agenda/);
+  } finally {
+    server.close();
+  }
+});
+
 test("worker attaches use and an action when foundOn marks a service page", async () => {
   const storage = new MemoryStorage();
   await uploadBatch(storage, [{ url: A, foundOn: ["https://example.test/permits/apply"] }], await fakeFetch());

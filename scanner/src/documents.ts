@@ -77,7 +77,7 @@ export function csvCell(value: string | number | undefined | null): string {
 
 /** One CSV line per document for handoff lists. */
 export function documentsToCsv(records: DocumentRecord[]): string {
-  const header = ["url", "decision", "decisionNote", "suggestedAction", "nextStep", "hint", "use", "useReason", "status"];
+  const header = ["url", "decision", "decisionNote", "suggestedAction", "nextStep", "hint", "use", "useReason", "status", "modelSuggestion", "modelNote"];
   const lines = [header.join(",")];
   for (const r of records) {
     lines.push(
@@ -91,6 +91,8 @@ export function documentsToCsv(records: DocumentRecord[]): string {
         csvCell(r.use),
         csvCell(r.useReason),
         csvCell(r.status),
+        csvCell(r.suggestion?.decision),
+        csvCell(r.suggestion?.text),
       ].join(","),
     );
   }
@@ -166,6 +168,9 @@ export async function uploadBatch(
         lastModified: fetched.lastModified,
         action: pdfAction(actionInput),
         nextStep: pdfNextStep(actionInput),
+        decision: existing?.decision,
+        decidedAt: existing?.decidedAt,
+        decisionNote: existing?.decisionNote,
       });
       return { id, url: item.url, outcome: "fetch_failed", status: "fetch_failed", message: fetched.failure.message };
     }
@@ -181,6 +186,9 @@ export async function uploadBatch(
       sha256,
       bytes: fetched.bytes.length,
       lastModified: fetched.lastModified,
+      decision: existing?.decision,
+      decidedAt: existing?.decidedAt,
+      decisionNote: existing?.decisionNote,
     });
     // The marker goes last: the worker never sees a record whose file is not yet stored.
     await storage.put(queueKey(id), new Uint8Array());

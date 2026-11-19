@@ -1,4 +1,6 @@
 import type { Comparison } from "./compare.ts";
+import { DECISION_LABELS } from "./contract.ts";
+import type { DocDecision, ModelSuggestion } from "./contract.ts";
 import { PDF_HINT_LABELS, structureLabel } from "./pdf.ts";
 import { ACTION_LABELS, summarizePdfActions } from "./pdfActions.ts";
 import type { PdfAction } from "./pdfActions.ts";
@@ -369,9 +371,52 @@ ${review ? notes : ""}
 ${omitted}`;
 }
 
+/** One PDF on the shared report: the person's decision, and the suggestion they may have approved. */
+export interface ReportDecision {
+  url: string;
+  decision: DocDecision;
+  decidedAt?: string;
+  decisionNote?: string;
+  suggestion?: Pick<ModelSuggestion, "decision" | "text" | "model">;
+}
+
 export interface RenderOptions {
   /** Differences from a previous scan, shown after the summary. */
   comparison?: Comparison;
+  /** When set, the report lists a decision for every PDF. Omitted on a CLI render that has no decision log. */
+  decisions?: ReportDecision[];
+  /** When this copy of the report was prepared. */
+  preparedAt?: string;
+}
+
+function decisionsHtml(rows: ReportDecision[] | undefined): string {
+  if (!rows) return "";
+  if (!rows.length) return "<h2>Decisions</h2><p>No PDFs were found on this scan.</p>";
+  const body = rows
+    .map((r) => {
+      const approved = r.suggestion && r.decision !== "undecided" && r.decision === r.suggestion.decision;
+      const suggestion = r.suggestion
+        ? `${escapeHtml(DECISION_LABELS[r.suggestion.decision])}: ${escapeHtml(r.suggestion.text)} (${escapeHtml(r.suggestion.model)})`
+        : "";
+      return `<tr>
+    <th scope="row">${escapeHtml(r.url)}</th>
+    <td>${escapeHtml(DECISION_LABELS[r.decision])}${approved ? " (approved the suggestion)" : ""}</td>
+    <td>${escapeHtml(r.decidedAt ? r.decidedAt.slice(0, 10) : "")}</td>
+    <td>${escapeHtml(r.decisionNote ?? "")}</td>
+    <td>${suggestion}</td>
+  </tr>`;
+    })
+    .join("");
+  return `
+<h2>Decisions</h2>
+<p>The findings in this report are from this scan. The decision column is what a person recorded, with the date they recorded it. A model suggestion is not a decision until it is approved. This is not a conformance claim.</p>
+<div class="scroll">
+<table>
+  <caption>PDF decisions</caption>
+  <thead><tr><th scope="col">File</th><th scope="col">Decision</th><th scope="col">Decided</th><th scope="col">Note</th><th scope="col">Model suggestion</th></tr></thead>
+  <tbody>${body}</tbody>
+</table>
+</div>`;
 }
 
 /** Render a self-contained HTML report. All site-derived strings are escaped. */
@@ -423,10 +468,12 @@ export function renderReport(s: ScanSummary, opts: RenderOptions = {}): string {
   <li>Platform detected: ${s.platform ? escapeHtml(s.platform) : "not detected"}</li>
   <li>Findings: ${s.findings.length} (${sitewide.length} sitewide, ${pageLevel.length} page content)</li>
   <li>PDFs found: ${s.pdfLinks.length}</li>
+  ${opts.preparedAt ? `<li>This report prepared: ${escapeHtml(opts.preparedAt)}</li>` : ""}
   ${s.pages.some((p) => p.tree) ? "<li>Saved for later review: accessibility tree, image text, link names, and PDF text samples.</li>" : ""}
   ${s.evidenceDir ? `<li>Screenshots: ${escapeHtml(s.evidenceDir)}</li>` : ""}
 </ul>
 ${summaryHtml(s)}
+${decisionsHtml(opts.decisions)}
 ${opts.comparison ? comparisonHtml(opts.comparison) : ""}
 ${reviewHtml(s.review, s.reviewError)}
 

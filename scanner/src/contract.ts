@@ -66,6 +66,16 @@ export const DECISION_LABELS: Record<DocDecision, string> = {
   undecided: "Undecided",
 };
 
+/** A model's proposed decision. It is not the decision until a person approves it. */
+export interface ModelSuggestion {
+  decision: Exclude<DocDecision, "undecided">;
+  /** One sentence a clerk can act on. */
+  text: string;
+  confidence: "high" | "low";
+  model: string;
+  suggestedAt: string;
+}
+
 /** Treat missing decision as undecided for filters and counts. */
 export function decisionOf(r: { decision?: DocDecision }): DocDecision {
   return r.decision && DOC_DECISIONS.includes(r.decision) ? r.decision : "undecided";
@@ -93,6 +103,9 @@ export interface DocumentRow {
   decision?: DocDecision;
   decidedAt?: string;
   decisionNote?: string;
+  /** Model proposal. Shown separately and ignored until a person records a decision. */
+  suggestion?: ModelSuggestion;
+  suggestionError?: string;
 }
 
 /** Everything the side panel shows for one PDF. */

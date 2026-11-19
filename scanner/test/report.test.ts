@@ -113,6 +113,28 @@ test("PDF inventory table renders triage and escapes file metadata", () => {
   assert.ok(html.includes("3.0 MB"));
 });
 
+test("a shared report lists the person's decision apart from the model suggestion", () => {
+  const html = renderReport(summary([page("/a", [])], { pdfLinks: ["https://example.test/a.pdf"] }), {
+    preparedAt: "2026-11-19T12:00:00.000Z",
+    decisions: [
+      {
+        url: "https://example.test/a.pdf",
+        decision: "archive",
+        decidedAt: "2026-11-19T00:00:00.000Z",
+        decisionNote: "<note>",
+        suggestion: { decision: "archive", text: "<b>old</b>", model: "test" },
+      },
+    ],
+  });
+  assert.ok(html.includes("PDF decisions"));
+  assert.ok(html.includes("approved the suggestion"));
+  assert.ok(html.includes("&lt;note&gt;"));
+  assert.ok(html.includes("&lt;b&gt;old&lt;/b&gt;"));
+  assert.ok(!html.includes("<b>old</b>"));
+  assert.ok(html.includes("This report prepared: 2026-11-19T12:00:00.000Z"));
+  assert.ok(html.includes("not a conformance claim"));
+});
+
 test("PDFs that were not analyzed are listed as not tested", () => {
   const html = renderReport(summary([page("/a", [])], { pdfLinks: ["https://example.test/a.pdf"] }));
   assert.ok(html.includes("PDFs found (not tested)"));
