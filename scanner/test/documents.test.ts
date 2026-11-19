@@ -92,33 +92,54 @@ test("document endpoints: batch, list, detail, summary", async () => {
   const storage = new MemoryStorage();
   await withApp(storage, async (base, cookie) => {
     const h = { Cookie: cookie };
-    const batch = await fetch(`${base}/api/documents/batch`, { method: "POST", headers: h, body: JSON.stringify({ urls: [A, B, BAD] }) });
+    const batch = await fetch(`${base}/api/documents/batch`, {
+      method: "POST",
+      headers: h,
+      body: JSON.stringify({ urls: [A, B, BAD], foundOn: { [A]: ["https://example.test/permits"] } }),
+    });
     const b = (await batch.json()) as { ok: true; data: { queued: number; failed: number } };
     assert.deepEqual([batch.status, b.data.queued, b.data.failed], [200, 2, 1]);
 
     await processQueue(storage);
 
     const list = (await (await fetch(`${base}/api/documents?status=analyzed&pageSize=1`, { headers: h })).json()) as {
-      data: { id: string }[];
+      data: { id: string; action?: string; nextStep?: string }[];
       meta: { total: number; page: number; pageSize: number };
     };
     assert.deepEqual([list.data.length, list.meta.total, list.meta.pageSize], [1, 2, 1]);
+    assert.ok(list.data[0].action);
+    assert.ok(list.data[0].nextStep);
 
     const detail = (await (await fetch(`${base}/api/documents/${list.data[0].id}`, { headers: h })).json()) as {
-      data: { status: string; fileUrl: string; analysis: { hasText: boolean } };
+      data: { status: string; fileUrl: string; analysis: { hasText: boolean }; action?: string; foundOn: string[] };
     };
     assert.equal(detail.data.status, "analyzed");
     assert.match(detail.data.fileUrl, /^memory:\/\/pdfs\//);
     assert.equal(detail.data.analysis.hasText, true);
 
     const summary = (await (await fetch(`${base}/api/documents/summary`, { headers: h })).json()) as {
-      data: { total: number; counts: Record<string, number> };
+      data: { total: number; counts: Record<string, number>; byAction: Record<string, number> };
     };
     assert.deepEqual([summary.data.total, summary.data.counts.analyzed, summary.data.counts.fetch_failed], [3, 2, 1]);
+    assert.equal(summary.data.byAction.fix + summary.data.byAction["archive-review"] + summary.data.byAction.human, 3);
 
+    const byAction = await fetch(`${base}/api/documents?action=fix`, { headers: h });
+    assert.equal(byAction.status, 200);
     assert.equal((await fetch(`${base}/api/documents/0000000000000000`, { headers: h })).status, 404);
     assert.equal((await fetch(`${base}/api/documents?status=nope`, { headers: h })).status, 400);
+    assert.equal((await fetch(`${base}/api/documents?action=nope`, { headers: h })).status, 400);
   });
+});
+
+test("worker attaches use and an action when foundOn marks a service page", async () => {
+  const storage = new MemoryStorage();
+  await uploadBatch(storage, [{ url: A, foundOn: ["https://example.test/permits/apply"] }], await fakeFetch());
+  await processQueue(storage);
+  const rec = (await listRecords(storage))[0];
+  assert.equal(rec.status, "analyzed");
+  assert.equal(rec.use, "in-use");
+  assert.equal(rec.action, "fix"); // text fixture PDF is untagged
+  assert.match(rec.nextStep ?? "", /untagged|needed/i);
 });
 
 test("document endpoints reject bad input, need sign-in, and say when storage is off", async () => {

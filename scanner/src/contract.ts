@@ -1,4 +1,5 @@
-import type { DocFailure, PdfHint, PdfResult, PdfStructure } from "./types.ts";
+import type { PdfAction } from "./pdfActions.ts";
+import type { DocFailure, PdfHint, PdfResult, PdfStructure, PdfUse } from "./types.ts";
 
 /**
  * The shape of every API response. The web app checks `ok` and nothing else
@@ -61,6 +62,12 @@ export interface DocumentRow {
   /** Pages the link was found on. */
   foundOn: string[];
   failure?: DocFailure;
+  /** ADA-ish use hint once analysis (and optional foundOn pages) have run. */
+  use?: PdfUse;
+  useReason?: string;
+  /** What to do next: fix, review for archive, or needs a human. */
+  action?: PdfAction;
+  nextStep?: string;
 }
 
 /** Everything the side panel shows for one PDF. */
@@ -79,6 +86,15 @@ export interface DocumentAnalysis {
   structure: PdfStructure;
   modified: string | null;
   archiveCandidate: boolean;
+}
+
+/** Counts for the Analyze tab glance. */
+export interface DocumentSummary {
+  total: number;
+  counts: Record<DocStatus, number>;
+  byHint: Partial<Record<PdfHint, number>>;
+  archiveCandidates: number;
+  byAction: Record<PdfAction, number>;
 }
 
 export interface FailureGroup {

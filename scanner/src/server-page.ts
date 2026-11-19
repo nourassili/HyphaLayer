@@ -127,6 +127,9 @@ export const PAGE_HTML = `<!doctype html>
   .pager .gap { align-self: center; padding: 0 var(--s1); color: var(--muted); }
   .tag { display: inline-block; padding: 0 var(--s2); border: 1.5px solid currentColor; border-radius: var(--radius); font-size: 0.8125rem; font-weight: 600; white-space: nowrap; }
   .tag.ok { color: var(--thread); } .tag.bad { color: var(--bad); } .tag.wait { color: var(--warn); }
+  .tag.fix { color: var(--bad); } .tag.archive { color: var(--warn); } .tag.human { color: var(--muted); }
+  .actions { display: grid; gap: var(--s4); max-width: 46rem; }
+  .actions h3 { font-size: 1.0625rem; }
   .empty { padding: var(--s5); border: 1.5px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted); max-width: 46rem; }
   .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--s4); }
   .toolbar select { width: auto; min-width: 14rem; }
@@ -238,18 +241,27 @@ export const PAGE_HTML = `<!doctype html>
     <!-- 3. Analyze -->
     <section class="panel" role="tabpanel" id="panel-analyze" aria-labelledby="tab-analyze" hidden>
       <h2>Analyze stored PDFs</h2>
-      <p class="intro">A background <b>worker</b> picks up each stored PDF and checks whether it is tagged, has a title and language, contains real text or is a scan, and has headings, tables and figure descriptions. Each file gets one finding that says what to fix. This list updates every few seconds while files are waiting.</p>
+      <p class="intro">A background <b>worker</b> sorts each stored PDF into what to do next: <b>likely fix</b>, <b>review for archive</b>, or <b>needs a human</b>. That cut uses structure (tagged, text, title) and whether the file looks still in use. Hints only — a person still decides. This list updates while files are waiting.</p>
       <div id="worker-note"></div>
       <div id="summary"></div>
+      <div id="action-glance"></div>
       <div class="toolbar">
-        <div class="field"><label for="filter">Show</label>
+        <div class="field"><label for="filter">Status</label>
           <select id="filter">
-            <option value="">All documents</option>
+            <option value="">All statuses</option>
             <option value="analyzed">Analyzed</option>
             <option value="fetched">Waiting for analysis</option>
             <option value="analyzing">Being analyzed</option>
             <option value="analysis_failed">Could not be analyzed</option>
             <option value="fetch_failed">Could not be downloaded</option>
+          </select>
+        </div>
+        <div class="field"><label for="action-filter">Action</label>
+          <select id="action-filter">
+            <option value="">All actions</option>
+            <option value="fix">Likely fix</option>
+            <option value="archive-review">Review for archive</option>
+            <option value="human">Needs a human</option>
           </select>
         </div>
       </div>
@@ -274,7 +286,11 @@ const HINT = {
   scanned: "Scanned image, needs OCR then tagging", untagged: "Untagged, needs remediation", incomplete: "Tagged but missing title or language",
   verify: "Tagged, verify by hand", encrypted: "Encrypted, check by hand", unreadable: "Could not analyze",
 };
+const ACTION = {
+  fix: ["Likely fix", "fix"], "archive-review": ["Review for archive", "archive"], human: ["Needs a human", "human"],
+};
 const tag = (status) => { const s = STATUS[status] || [status, "wait"]; return "<span class='tag " + s[1] + "'>" + esc(s[0]) + "</span>"; };
+const actionTag = (action) => { const a = ACTION[action]; return a ? "<span class='tag " + a[1] + "'>" + esc(a[0]) + "</span>" : ""; };
 const fileName = (u) => { try { const p = new URL(u).pathname.split("/").filter(Boolean).pop(); return decodeURIComponent(p || u); } catch { return u; } };
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
 const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -362,7 +378,7 @@ function setRunning(on) {
 
 function renderCrawl(r) {
   const imp = r.findingsByImpact;
-  crawlPdfs = r.pdfs.map((p) => p.url);
+  crawlPdfs = r.pdfs.map((p) => ({ url: p.url, linkedFrom: p.linkedFrom || [] }));
   $("fill").hidden = crawlPdfs.length === 0;
   $("fill").textContent = "Add the " + plural(crawlPdfs.length, "PDF") + " found by the crawl";
   const notices = [];
@@ -371,6 +387,7 @@ function renderCrawl(r) {
   if (!r.stoppedBy && r.unscanned) notices.push(["warn", plural(r.unscanned, "page") + " found but not checked because of the page limit."]);
   if (r.pdfsNotInspected) notices.push(["warn", plural(r.pdfsNotInspected, "PDF") + " found but not read. You can still store all " + r.pdfsFound + " in the next tab."]);
 
+  const a = r.pdfActions || { fix: 0, "archive-review": 0, human: 0 };
   $("out").innerHTML =
     "<div class='block'><h3>Results for " + esc(r.startUrl) + "</h3>" +
     notices.map((n) => "<p class='note " + n[0] + "'>" + esc(n[1]) + "</p>").join("") +
@@ -379,18 +396,21 @@ function renderCrawl(r) {
       [r.findings, imp.critical + " critical, " + imp.serious + " serious, " + imp.moderate + " moderate, " + imp.minor + " minor"],
       [r.pdfsFound, "PDFs found, " + r.pdfsAnalyzed + " read"],
       [esc(r.platform || "Unknown"), "platform"],
-    ]) + "</div>" +
+    ]) +
+    (r.pdfsAnalyzed ? glance([[a.fix, "likely fix"], [a["archive-review"], "review for archive"], [a.human, "need a human"]]) : "") +
+    "</div>" +
     "<div id='t-pdfs'></div><div id='t-fail'></div><div id='t-skip'></div>" +
     (crawlPdfs.length ? "<div class='row'><button type='button' id='to-store'>Store these " + plural(crawlPdfs.length, "PDF") + "</button></div>" : "");
-  pagedTable($("t-pdfs"), "PDFs read during the crawl", "A quick check of each file. Store them to keep a copy and run the full analysis.",
-    ["File", "Finding"], r.pdfs.map((p) => [
+  pagedTable($("t-pdfs"), "PDFs read during the crawl", "Suggested next step from structure and whether the file looks still in use. Store them for the full analyze list.",
+    ["File", "Action", "Next step"], r.pdfs.map((p) => [
       "<span class='name'>" + esc(fileName(p.url)) + "</span><span class='sub-line'>" + esc(p.url) + "</span>",
-      esc(HINT[p.hint] || p.hint) + (p.failure ? "<span class='sub-line'>" + esc(p.failure) + "</span>" : ""),
+      p.action ? actionTag(p.action) : esc(HINT[p.hint] || p.hint),
+      esc(p.nextStep || (p.failure || HINT[p.hint] || "")),
     ]));
   pagedTable($("t-fail"), "Files that could not be downloaded or read", "", ["Reason", "Files", "Examples"],
     r.failures.map((f) => [esc(f.code), f.count, esc(f.examples.map((e) => e.url).join(", "))]), [1]);
   pagedTable($("t-skip"), "Pages skipped", "", ["Page", "Why"], r.pagesSkipped.map((s) => [esc(s.url), esc(s.reason)]));
-  $("to-store")?.addEventListener("click", () => { $("urls").value = crawlPdfs.join("\\n"); selectTab("store", true); });
+  $("to-store")?.addEventListener("click", () => { $("urls").value = crawlPdfs.map((p) => p.url).join("\\n"); selectTab("store", true); });
 }
 
 function showProgress(scan) {
@@ -444,7 +464,7 @@ $("stop").addEventListener("click", async () => {
 });
 
 /* ---------- Store ---------- */
-$("fill").addEventListener("click", () => { $("urls").value = crawlPdfs.join("\\n"); $("urls").focus(); });
+$("fill").addEventListener("click", () => { $("urls").value = crawlPdfs.map((p) => p.url).join("\\n"); $("urls").focus(); });
 
 const OUTCOME = { queued: ["Stored, waiting for analysis", "wait"], unchanged: ["Already stored, unchanged", "ok"], fetch_failed: ["Could not be downloaded", "bad"] };
 
@@ -454,7 +474,9 @@ $("batch").addEventListener("submit", async (e) => {
   if (!urls.length) return note("store", "Add at least one PDF address.", "bad");
   $("send").disabled = true; $("stored").innerHTML = "";
   note("store", "Downloading " + plural(urls.length, "file") + ". This can take a minute.");
-  const res = await api("/api/documents/batch", { urls });
+  const foundOn = {};
+  for (const p of crawlPdfs) if (urls.includes(p.url) && p.linkedFrom && p.linkedFrom.length) foundOn[p.url] = p.linkedFrom;
+  const res = await api("/api/documents/batch", { urls, foundOn });
   $("send").disabled = false;
   if (!res.ok) {
     const first = res.error.details && res.error.details.invalid ? " For example: " + res.error.details.invalid[0] : "";
@@ -488,31 +510,39 @@ async function refreshCounts() {
 async function loadDocs() {
   clearTimeout(docsTimer);
   const status = $("filter").value;
+  const action = $("action-filter").value;
   const [list, sum] = await Promise.all([
-    api("/api/documents?page=" + docsPage + "&pageSize=" + PER_PAGE + (status ? "&status=" + status : "")),
+    api("/api/documents?page=" + docsPage + "&pageSize=" + PER_PAGE + (status ? "&status=" + status : "") + (action ? "&action=" + encodeURIComponent(action) : "")),
     refreshCounts(),
   ]);
   if (!list.ok) {
-    $("summary").innerHTML = ""; $("worker-note").innerHTML = "";
+    $("summary").innerHTML = ""; $("action-glance").innerHTML = ""; $("worker-note").innerHTML = "";
     $("docs").innerHTML = "<p class='empty'>" + esc(list.error.message) + "</p>";
     if (list.error.code === "UNAUTHORIZED") show(false);
     return;
   }
   const c = sum.counts, waiting = c.fetched + c.analyzing;
+  const ba = sum.byAction || { fix: 0, "archive-review": 0, human: 0 };
   $("worker-note").innerHTML = waiting
     ? "<p class='note warn'>" + plural(waiting, "file") + " waiting. If this number does not go down, the worker is not running. Start it in a terminal with <code>npm run worker</code>.</p>" : "";
   $("summary").innerHTML = sum.total
-    ? glance([[sum.total, "documents stored"], [c.analyzed, "analyzed"], [waiting, "waiting"], [c.fetch_failed + c.analysis_failed, "failed"], [sum.archiveCandidates, "possible archive candidates"]])
+    ? glance([[sum.total, "documents stored"], [c.analyzed, "analyzed"], [waiting, "waiting"], [c.fetch_failed + c.analysis_failed, "failed"], [sum.archiveCandidates || 0, "possible archive candidates"]])
+    : "";
+  $("action-glance").innerHTML = c.analyzed
+    ? "<div class='block'><h3>What to do next</h3><p class='sub'>Hints from structure and whether each file looks still in use.</p>" +
+      glance([[ba.fix, "likely fix"], [ba["archive-review"], "review for archive"], [ba.human, "need a human"]]) + "</div>"
     : "";
 
   if (!list.data.length) {
-    $("docs").innerHTML = "<p class='empty'>" + (status ? "No documents have this status." : "Nothing stored yet. Add PDFs in the Store PDFs tab and they will appear here.") + "</p>";
+    $("docs").innerHTML = "<p class='empty'>" + (status || action ? "No documents match this filter." : "Nothing stored yet. Add PDFs in the Store PDFs tab and they will appear here.") + "</p>";
   } else {
     const m = list.meta, last = Math.max(1, Math.ceil(m.total / m.pageSize)), from = (m.page - 1) * m.pageSize;
-    $("docs").innerHTML = "<div class='block'>" + tableHtml(["File", "Status", "Finding", "Pages"], list.data.map((d) => [
+    $("docs").innerHTML = "<div class='block'>" + tableHtml(["File", "Status", "Action", "Next step"], list.data.map((d) => [
       "<button type='button' class='link' data-id='" + esc(d.id) + "'>" + esc(fileName(d.url)) + "</button><span class='sub-line'>" + esc(hostOf(d.url)) + "</span>",
-      tag(d.status), esc(d.hint ? HINT[d.hint] : d.failure ? d.failure.message : ""), d.pages == null ? "" : d.pages,
-    ]), [3]) + (last > 1 ? pageButtons(m.page, last).replace("PAGER_COUNT", "Showing " + (from + 1) + " to " + (from + list.data.length) + " of " + m.total) : "") + "</div>";
+      tag(d.status),
+      d.action ? actionTag(d.action) : "",
+      esc(d.nextStep || (d.hint ? HINT[d.hint] : d.failure ? d.failure.message : "")),
+    ])) + (last > 1 ? pageButtons(m.page, last).replace("PAGER_COUNT", "Showing " + (from + 1) + " to " + (from + list.data.length) + " of " + m.total) : "") + "</div>";
     $("docs").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => { docsPage = Number(b.dataset.go); loadDocs(); }));
   }
   if (waiting && !$("panel-analyze").hidden) docsTimer = setTimeout(loadDocs, 4000);
@@ -524,8 +554,12 @@ async function openDoc(id) {
   const d = res.data, a = d.analysis, s = a && a.structure;
   const row = (k, v) => "<dt>" + k + "</dt><dd>" + v + "</dd>";
   $("detail-body").innerHTML =
-    "<h2 id='detail-h'>" + esc(fileName(d.url)) + "</h2><p>" + tag(d.status) + "</p>" +
-    "<dl>" + row("Address", esc(d.url)) + (d.hint ? row("Finding", esc(HINT[d.hint])) : "") + (d.pages != null ? row("Pages", d.pages) : "") +
+    "<h2 id='detail-h'>" + esc(fileName(d.url)) + "</h2><p>" + tag(d.status) + (d.action ? " " + actionTag(d.action) : "") + "</p>" +
+    "<dl>" + row("Address", esc(d.url)) +
+    (d.nextStep ? row("Next step", esc(d.nextStep)) : "") +
+    (d.hint ? row("Finding", esc(HINT[d.hint])) : "") +
+    (d.useReason ? row("Use hint", esc(d.useReason)) : "") +
+    (d.pages != null ? row("Pages", d.pages) : "") +
     (d.bytes != null ? row("Size", (d.bytes / 1024 / 1024).toFixed(2) + " MB") : "") +
     (d.failure ? row("What went wrong", esc(d.failure.message)) : "") +
     (a ? row("Tagged", a.tagged ? "Yes" : "No") + row("Title", esc(a.title || "None")) + row("Language", esc(a.lang || "None")) +
@@ -540,6 +574,7 @@ async function openDoc(id) {
 }
 $("docs").addEventListener("click", (e) => { const b = e.target.closest("button.link"); if (b) openDoc(b.dataset.id); });
 $("filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
+$("action-filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
 
 /* ---------- Sign in and start up ---------- */
 $("login").addEventListener("submit", async (e) => {

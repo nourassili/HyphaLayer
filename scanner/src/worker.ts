@@ -2,12 +2,19 @@ import { readFile } from "node:fs/promises";
 import { listRecords, pdfKey, queueKey, readRecord, writeRecord } from "./documents.ts";
 import type { DocumentRecord } from "./documents.ts";
 import { analyzeFetched } from "./pdf.ts";
+import { pdfAction, pdfNextStep } from "./pdfActions.ts";
 import { loadEnvFile } from "./review.ts";
 import { R2Storage, R2_ENV_HELP, r2ConfigFromEnv } from "./storage.ts";
 import type { Storage } from "./storage.ts";
+import { DEFAULT_COMPLIANCE_DATE, classifyUse } from "./triage.ts";
 
 /** Analyze one queued document from the bucket. Never throws for a bad file; it is recorded as failed. */
-export async function processOne(storage: Storage, id: string, now: () => Date = () => new Date()): Promise<DocumentRecord | null> {
+export async function processOne(
+  storage: Storage,
+  id: string,
+  now: () => Date = () => new Date(),
+  complianceDate: string = DEFAULT_COMPLIANCE_DATE,
+): Promise<DocumentRecord | null> {
   const record = await readRecord(storage, id);
   if (!record || !record.sha256) {
     // A marker with no record cannot be worked on; drop it so it does not come back.
@@ -23,6 +30,7 @@ export async function processOne(storage: Storage, id: string, now: () => Date =
     next = {
       ...record,
       status: "analysis_failed",
+      hint: "unreadable",
       failure: { stage: "analyze", code: "PARSE_ERROR", message: "the stored file is missing from the bucket" },
     };
   } else {
@@ -30,6 +38,22 @@ export async function processOne(storage: Storage, id: string, now: () => Date =
     if (result.failure) {
       next = { ...record, status: "analysis_failed", hint: result.hint, bytes: result.bytes, failure: result.failure };
     } else {
+      const { use, reason } = classifyUse(
+        { url: record.url, modified: result.modified ?? null },
+        record.foundOn,
+        complianceDate,
+      );
+      const analysis = {
+        tagged: result.tagged ?? false,
+        title: result.title ?? null,
+        lang: result.lang ?? null,
+        hasText: result.hasText ?? false,
+        textSample: result.textSample ?? "",
+        structure: result.structure!,
+        modified: result.modified ?? null,
+        archiveCandidate: result.archiveCandidate ?? false,
+      };
+      const actionInput = { hint: result.hint, use, archiveCandidate: analysis.archiveCandidate };
       next = {
         ...record,
         status: "analyzed",
@@ -37,18 +61,23 @@ export async function processOne(storage: Storage, id: string, now: () => Date =
         hint: result.hint,
         pages: result.pages,
         bytes: result.bytes,
-        analysis: {
-          tagged: result.tagged ?? false,
-          title: result.title ?? null,
-          lang: result.lang ?? null,
-          hasText: result.hasText ?? false,
-          textSample: result.textSample ?? "",
-          structure: result.structure!,
-          modified: result.modified ?? null,
-          archiveCandidate: result.archiveCandidate ?? false,
-        },
+        use,
+        useReason: reason,
+        action: pdfAction(actionInput),
+        nextStep: pdfNextStep(actionInput),
+        analysis,
       };
     }
+  }
+
+  if (next.status === "analysis_failed" && next.hint) {
+    const { use, reason } = classifyUse(
+      { url: record.url, modified: next.analysis?.modified ?? record.lastModified ?? null },
+      record.foundOn,
+      complianceDate,
+    );
+    const actionInput = { hint: next.hint, use, archiveCandidate: next.analysis?.archiveCandidate };
+    next = { ...next, use, useReason: reason, action: pdfAction(actionInput), nextStep: pdfNextStep(actionInput) };
   }
 
   next.updatedAt = now().toISOString();
