@@ -3,18 +3,20 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { fail, groupFailures, ok } from "./contract.ts";
-import type { ApiResponse, FailureGroup } from "./contract.ts";
+import type { ApiResponse, DocumentSummary, FailureGroup } from "./contract.ts";
 import { crawl } from "./crawl.ts";
 import { MAX_BATCH, listRecords, readRecord, uploadBatch } from "./documents.ts";
 import type { DocumentRecord, FetchOne } from "./documents.ts";
 import { fetchPdf } from "./pdf.ts";
+import { pdfAction, pdfNextStep } from "./pdfActions.ts";
+import type { PdfAction } from "./pdfActions.ts";
 import { storageFromEnv } from "./storage.ts";
 import type { Storage } from "./storage.ts";
 import { request as playwrightRequest } from "playwright";
 import type { DocStatus, DocumentDetail, DocumentRow } from "./contract.ts";
 import { PAGE_HTML } from "./server-page.ts";
 import { loadEnvFile } from "./review.ts";
-import type { Impact, PdfHint, ScanSummary } from "./types.ts";
+import type { Impact, PdfHint, PdfUse, ScanSummary } from "./types.ts";
 
 const COOKIE = "hl_session";
 const DEFAULT_PAGES = 10;
@@ -34,17 +36,42 @@ export interface ScanBrief {
   pdfsFound: number;
   pdfsAnalyzed: number;
   pdfsNotInspected: number;
-  pdfs: { url: string; hint: PdfHint; failure?: string }[];
+  pdfs: {
+    url: string;
+    hint: PdfHint;
+    failure?: string;
+    linkedFrom?: string[];
+    use?: PdfUse;
+    action?: PdfAction;
+    nextStep?: string;
+  }[];
   failures: FailureGroup[];
   /** Set when the crawl ended early. */
   stoppedBy?: "time" | "user";
   /** Pages found but not scanned because the crawl ended or hit its page limit. */
   unscanned: number;
+  /** Action buckets for analyzed PDFs in this crawl. */
+  pdfActions?: Record<PdfAction, number>;
 }
 
 export function briefOf(s: ScanSummary): ScanBrief {
   const byImpact: Record<Impact, number> = { critical: 0, serious: 0, moderate: 0, minor: 0 };
   for (const f of s.findings) byImpact[f.impact]++;
+  const pdfActions: Record<PdfAction, number> = { fix: 0, "archive-review": 0, human: 0 };
+  const pdfs = s.pdfs.map((p) => {
+    const action = pdfAction(p);
+    const nextStep = pdfNextStep(p);
+    pdfActions[action]++;
+    return {
+      url: p.url,
+      hint: p.hint,
+      failure: p.failure?.message,
+      linkedFrom: p.linkedFrom,
+      use: p.use,
+      action,
+      nextStep,
+    };
+  });
   return {
     startUrl: s.startUrl,
     scannedAt: s.scannedAt,
@@ -56,10 +83,11 @@ export function briefOf(s: ScanSummary): ScanBrief {
     pdfsFound: s.pdfLinks.length,
     pdfsAnalyzed: s.pdfs.length,
     pdfsNotInspected: s.pdfsNotInspected,
-    pdfs: s.pdfs.map((p) => ({ url: p.url, hint: p.hint, failure: p.failure?.message })),
+    pdfs,
     failures: groupFailures(s.pdfs),
     stoppedBy: s.stoppedBy,
     unscanned: s.unscanned ?? 0,
+    pdfActions,
   };
 }
 
@@ -91,7 +119,20 @@ async function defaultFetcher() {
 }
 
 function rowOf(r: DocumentRecord): DocumentRow {
-  return { id: r.id, url: r.url, status: r.status, hint: r.hint, pages: r.pages, bytes: r.bytes, foundOn: r.foundOn, failure: r.failure };
+  return {
+    id: r.id,
+    url: r.url,
+    status: r.status,
+    hint: r.hint,
+    pages: r.pages,
+    bytes: r.bytes,
+    foundOn: r.foundOn,
+    failure: r.failure,
+    use: r.use,
+    useReason: r.useReason,
+    action: r.action,
+    nextStep: r.nextStep,
+  };
 }
 
 function sameText(a: string, b: string): boolean {
@@ -262,13 +303,20 @@ export function createApp(opts: AppOptions) {
           if (body.urls.length > MAX_BATCH) {
             return send(res, 400, fail("BATCH_TOO_LARGE", `Send at most ${MAX_BATCH} addresses at a time.`));
           }
+          // Optional map of PDF URL → pages that linked to it (from a crawl).
+          const foundOnMap =
+            body.foundOn && typeof body.foundOn === "object" && !Array.isArray(body.foundOn)
+              ? (body.foundOn as Record<string, unknown>)
+              : {};
           const bad: string[] = [];
-          const items: { url: string }[] = [];
+          const items: { url: string; foundOn?: string[] }[] = [];
           for (const raw of body.urls) {
             try {
               const u = new URL(String(raw).trim());
               if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error();
-              items.push({ url: u.href });
+              const linked = foundOnMap[u.href] ?? foundOnMap[String(raw).trim()];
+              const foundOn = Array.isArray(linked) ? linked.map(String).filter(Boolean) : undefined;
+              items.push(foundOn?.length ? { url: u.href, foundOn } : { url: u.href });
             } catch {
               bad.push(String(raw));
             }
@@ -291,9 +339,21 @@ export function createApp(opts: AppOptions) {
           if (status && !DOC_STATUSES.includes(status as DocStatus)) {
             return send(res, 400, fail("INVALID_STATUS", `Status must be one of: ${DOC_STATUSES.join(", ")}.`));
           }
+          const actionFilter = url.searchParams.get("action");
+          const ACTIONS: PdfAction[] = ["fix", "archive-review", "human"];
+          if (actionFilter && !ACTIONS.includes(actionFilter as PdfAction)) {
+            return send(res, 400, fail("INVALID_ACTION", `Action must be one of: ${ACTIONS.join(", ")}.`));
+          }
           const pageSize = positiveInt(url.searchParams.get("pageSize"), 25, MAX_PAGE_SIZE);
           const all = (await listRecords(storage))
             .filter((r) => !status || r.status === status)
+            .filter((r) => {
+              if (!actionFilter) return true;
+              const action =
+                r.action ??
+                (r.hint ? pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate }) : undefined);
+              return action === actionFilter;
+            })
             .sort((a, b) => a.url.localeCompare(b.url)); // a stable order, so rows do not jump while the worker runs
           const lastPage = Math.max(1, Math.ceil(all.length / pageSize));
           const page = Math.min(positiveInt(url.searchParams.get("page"), 1, Number.MAX_SAFE_INTEGER), lastPage);
@@ -304,12 +364,18 @@ export function createApp(opts: AppOptions) {
         if (req.method === "GET" && path === "/api/documents/summary") {
           const all = await listRecords(storage);
           const counts = Object.fromEntries(DOC_STATUSES.map((s) => [s, 0])) as Record<DocStatus, number>;
-          const byHint: Record<string, number> = {};
+          const byHint: Partial<Record<PdfHint, number>> = {};
+          const byAction: Record<PdfAction, number> = { fix: 0, "archive-review": 0, human: 0 };
+          let archiveCandidates = 0;
           for (const r of all) {
             counts[r.status]++;
             if (r.hint) byHint[r.hint] = (byHint[r.hint] ?? 0) + 1;
+            if (r.action) byAction[r.action]++;
+            else if (r.hint) byAction[pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate })]++;
+            if (r.analysis?.archiveCandidate || r.use === "pre-deadline") archiveCandidates++;
           }
-          return send(res, 200, ok({ total: all.length, counts, byHint}));
+          const summary: DocumentSummary = { total: all.length, counts, byHint, archiveCandidates, byAction };
+          return send(res, 200, ok(summary));
         }
 
         const doc = /^\/api\/documents\/([a-f0-9]{16})$/.exec(path);

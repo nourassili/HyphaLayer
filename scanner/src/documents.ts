@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DocumentAnalysis, DocumentRow, DocStatus } from "./contract.ts";
 import type { FetchedPdf, FetchFailed } from "./pdf.ts";
+import { pdfAction, pdfNextStep } from "./pdfActions.ts";
 import type { Storage } from "./storage.ts";
 
 /**
@@ -100,12 +101,17 @@ export async function uploadBatch(
 
     const fetched = await fetchOne(item.url);
     if (!fetched.ok) {
+      const hint = "unreadable" as const;
+      const actionInput = { hint };
       await writeRecord(storage, {
         ...base,
         status: "fetch_failed",
+        hint,
         failure: fetched.failure,
         bytes: fetched.bytes,
         lastModified: fetched.lastModified,
+        action: pdfAction(actionInput),
+        nextStep: pdfNextStep(actionInput),
       });
       return { id, url: item.url, outcome: "fetch_failed", status: "fetch_failed", message: fetched.failure.message };
     }
