@@ -1,3 +1,4 @@
+import { errors } from "playwright";
 import type { APIRequestContext } from "playwright";
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, PDFHexString } from "pdf-lib";
 import type { DocFailure, PdfHint, PdfResult, PdfStructure } from "./types.ts";
@@ -295,7 +296,7 @@ export async function fetchPdf(
     return { ok: true, bytes: new Uint8Array(body), lastModified };
   } catch (err) {
     const message = errorMessage(err);
-    const code = /timeout/i.test(message) ? "TIMEOUT" : "NETWORK_ERROR";
+    const code = err instanceof errors.TimeoutError ? "TIMEOUT" : "NETWORK_ERROR";
     return { ok: false, failure: { stage: "fetch", code, message }, lastModified };
   }
 }
@@ -312,7 +313,7 @@ export async function analyzeFetched(
 ): Promise<PdfResult> {
   const timeout = opts.timeoutMs ?? 30_000;
   try {
-    const analysis = await withTimeout(analyzePdf(bytes), timeout, "analysis timed out");
+    const analysis = await withTimeout(analyzePdf(bytes), timeout);
     const modified = analysis.modified ?? lastModified;
     return {
       url,
@@ -330,7 +331,7 @@ export async function analyzeFetched(
     };
   } catch (err) {
     const message = errorMessage(err);
-    const code = /timed out/i.test(message) ? "TIMEOUT" : "PARSE_ERROR";
+    const code = err instanceof AnalysisTimeout ? "TIMEOUT" : "PARSE_ERROR";
     return unreadable(url, { stage: "analyze", code, message }, { bytes: bytes.length, modified: lastModified });
   }
 }
@@ -352,10 +353,18 @@ export async function inspectPdf(
   return analyzeFetched(url, fetched.bytes, fetched.lastModified, opts);
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+/** Thrown when analysis runs past its time limit. Checked by type, not by message text. */
+export class AnalysisTimeout extends Error {
+  constructor() {
+    super("analysis timed out");
+    this.name = "AnalysisTimeout";
+  }
+}
+
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer = setTimeout(() => reject(new AnalysisTimeout()), ms);
   });
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }

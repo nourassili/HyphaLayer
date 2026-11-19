@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { request as playwrightRequest, type APIRequestContext } from "playwright";
 import { classifyLink, isPossibleDocument, probeKind, registrableDomain } from "../src/crawl.ts";
-import { analyzePdf, inspectPdf, isOld, triage } from "../src/pdf.ts";
+import { AnalysisTimeout, analyzeFetched, analyzePdf, inspectPdf, isOld, triage, withTimeout } from "../src/pdf.ts";
 import { makePdf, textPdf } from "./pdf-fixtures.ts";
 
 let server: Server;
@@ -19,6 +19,13 @@ before(async () => {
     ["/blank.pdf", async () => ({ type: "application/pdf", body: await makePdf() })],
     ["/html.pdf", async () => ({ type: "text/html", body: Buffer.from("<html>login</html>") })],
     ["/corrupt.pdf", async () => ({ type: "application/pdf", body: Buffer.from("%PDF-1.7\nthis is not a real pdf") })],
+    [
+      "/slow.pdf",
+      async () => {
+        await new Promise((r) => setTimeout(r, 1500));
+        return { type: "application/pdf", body: Buffer.from("%PDF-1.7\n") };
+      },
+    ],
     ["/big.pdf", async () => ({ type: "application/pdf", body: Buffer.concat([Buffer.from("%PDF-1.7\n"), big]) })],
   ]);
   server = createServer(async (req, res) => {
@@ -184,4 +191,22 @@ test("probeKind reads content type and download filename", () => {
   assert.equal(probeKind({ "content-type": "text/html; charset=utf-8" }), "html");
   assert.equal(probeKind({ "content-type": "image/png" }), "other");
   assert.equal(probeKind({}), "error");
+});
+
+test("a slow download is a TIMEOUT, a refused connection is not", async () => {
+  const slow = await inspectPdf(`${base}/slow.pdf`, api, { timeoutMs: 200 });
+  assert.equal(slow.failure?.stage, "fetch");
+  assert.equal(slow.failure?.code, "TIMEOUT");
+
+  const refused = await inspectPdf("http://127.0.0.1:1/x.pdf", api, { timeoutMs: 2000 });
+  assert.equal(refused.failure?.code, "NETWORK_ERROR");
+});
+
+test("withTimeout rejects with AnalysisTimeout, and only analysis timeouts become TIMEOUT", async () => {
+  await assert.rejects(withTimeout(new Promise(() => {}), 10), AnalysisTimeout);
+  assert.equal(await withTimeout(Promise.resolve("done"), 1000), "done");
+
+  const bad = await analyzeFetched("https://example.test/b.pdf", new TextEncoder().encode("%PDF-1.7\nnope"), null);
+  assert.equal(bad.failure?.stage, "analyze");
+  assert.equal(bad.failure?.code, "PARSE_ERROR");
 });

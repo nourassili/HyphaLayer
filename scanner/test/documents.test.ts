@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import { listRecords, pdfKey, readRecord, uploadBatch, documentId } from "../src/documents.ts";
+import type { FetchOne } from "../src/documents.ts";
+import { createApp } from "../src/server.ts";
+import { MemoryStorage } from "../src/storage.ts";
+import { processQueue } from "../src/worker.ts";
+import { textPdf } from "./pdf-fixtures.ts";
+
+const A = "https://example.test/a.pdf";
+const B = "https://example.test/b.pdf";
+const BAD = "https://example.test/gone.pdf";
+
+async function fakeFetch(): Promise<FetchOne> {
+  const pdf = await textPdf();
+  return async (url) =>
+    url === BAD
+      ? { ok: false, failure: { stage: "fetch", code: "HTTP_ERROR", message: "HTTP 404", httpStatus: 404 }, lastModified: null }
+      : { ok: true, bytes: pdf, lastModified: null };
+}
+
+test("a batch stores each file once, queues it, and records failures", async () => {
+  const storage = new MemoryStorage();
+  const results = await uploadBatch(storage, [{ url: A }, { url: B }, { url: A }, { url: BAD }], await fakeFetch());
+  assert.deepEqual(results.map((r) => r.outcome), ["queued", "queued", "fetch_failed"]);
+  // A and B have identical bytes, so there is one stored copy.
+  assert.equal((await storage.list("pdfs/")).length, 1);
+  assert.equal((await storage.list("queue/")).length, 2);
+  assert.equal((await readRecord(storage, documentId(BAD)))?.failure?.code, "HTTP_ERROR");
+});
+
+test("uploading the same list again does not queue unchanged files twice", async () => {
+  const storage = new MemoryStorage();
+  const fetchOne = await fakeFetch();
+  await uploadBatch(storage, [{ url: A }], fetchOne);
+  await processQueue(storage);
+  const again = await uploadBatch(storage, [{ url: A }], fetchOne);
+  assert.equal(again[0].outcome, "unchanged");
+  assert.equal(again[0].status, "analyzed");
+  assert.equal((await storage.list("queue/")).length, 0);
+});
+
+test("the worker analyzes from the bucket and clears the queue", async () => {
+  const storage = new MemoryStorage();
+  await uploadBatch(storage, [{ url: A }], await fakeFetch());
+  assert.equal(await processQueue(storage), 1);
+  const record = (await readRecord(storage, documentId(A)))!;
+  assert.equal(record.status, "analyzed");
+  assert.equal(record.pages, 1);
+  assert.equal(record.analysis?.hasText, true);
+  assert.equal((await storage.list("queue/")).length, 0);
+});
+
+test("a stored file that is not readable ends as analysis_failed, not a crash", async () => {
+  const storage = new MemoryStorage();
+  const junk: FetchOne = async () => ({ ok: true, bytes: new TextEncoder().encode("%PDF-1.4 not really"), lastModified: null });
+  await uploadBatch(storage, [{ url: A }], junk);
+  await processQueue(storage);
+  const record = (await readRecord(storage, documentId(A)))!;
+  assert.equal(record.status, "analysis_failed");
+  assert.equal(record.failure?.stage, "analyze");
+});
+
+test("a file missing from the bucket is reported, not thrown", async () => {
+  const storage = new MemoryStorage();
+  await uploadBatch(storage, [{ url: A }], await fakeFetch());
+  const rec = (await listRecords(storage))[0];
+  await storage.delete(pdfKey(rec.sha256!));
+  await processQueue(storage);
+  assert.equal((await readRecord(storage, rec.id))?.status, "analysis_failed");
+});
+
+async function withApp(storage: MemoryStorage | undefined, fn: (base: string, cookie: string) => Promise<void>) {
+  const fetchOne = await fakeFetch();
+  const server = createApp({
+    writeCode: "secret",
+    storage,
+    openFetcher: async () => ({ fetchOne, close: async () => {} }),
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const login = await fetch(`${base}/api/auth`, { method: "POST", body: JSON.stringify({ code: "secret" }) });
+    await fn(base, login.headers.get("set-cookie")!.split(";")[0]);
+  } finally {
+    server.close();
+  }
+}
+
+test("document endpoints: batch, list, detail, summary", async () => {
+  const storage = new MemoryStorage();
+  await withApp(storage, async (base, cookie) => {
+    const h = { Cookie: cookie };
+    const batch = await fetch(`${base}/api/documents/batch`, { method: "POST", headers: h, body: JSON.stringify({ urls: [A, B, BAD] }) });
+    const b = (await batch.json()) as { ok: true; data: { queued: number; failed: number } };
+    assert.deepEqual([batch.status, b.data.queued, b.data.failed], [200, 2, 1]);
+
+    await processQueue(storage);
+
+    const list = (await (await fetch(`${base}/api/documents?status=analyzed&pageSize=1`, { headers: h })).json()) as {
+      data: { id: string }[];
+      meta: { total: number; page: number; pageSize: number };
+    };
+    assert.deepEqual([list.data.length, list.meta.total, list.meta.pageSize], [1, 2, 1]);
+
+    const detail = (await (await fetch(`${base}/api/documents/${list.data[0].id}`, { headers: h })).json()) as {
+      data: { status: string; fileUrl: string; analysis: { hasText: boolean } };
+    };
+    assert.equal(detail.data.status, "analyzed");
+    assert.match(detail.data.fileUrl, /^memory:\/\/pdfs\//);
+    assert.equal(detail.data.analysis.hasText, true);
+
+    const summary = (await (await fetch(`${base}/api/documents/summary`, { headers: h })).json()) as {
+      data: { total: number; counts: Record<string, number> };
+    };
+    assert.deepEqual([summary.data.total, summary.data.counts.analyzed, summary.data.counts.fetch_failed], [3, 2, 1]);
+
+    assert.equal((await fetch(`${base}/api/documents/0000000000000000`, { headers: h })).status, 404);
+    assert.equal((await fetch(`${base}/api/documents?status=nope`, { headers: h })).status, 400);
+  });
+});
+
+test("document endpoints reject bad input, need sign-in, and say when storage is off", async () => {
+  await withApp(new MemoryStorage(), async (base, cookie) => {
+    assert.equal((await fetch(`${base}/api/documents`)).status, 401);
+    const post = (body: unknown) => fetch(`${base}/api/documents/batch`, { method: "POST", headers: { Cookie: cookie }, body: JSON.stringify(body) });
+    assert.equal((await post({ urls: [] })).status, 400);
+    assert.equal((await post({ urls: ["ftp://x/a.pdf"] })).status, 400);
+    assert.equal((await post({ urls: Array.from({ length: 201 }, (_, i) => `https://e.test/${i}.pdf`) })).status, 400);
+  });
+  await withApp(undefined, async (base, cookie) => {
+    const res = await fetch(`${base}/api/documents`, { headers: { Cookie: cookie } });
+    assert.equal(res.status, 503);
+  });
+});
