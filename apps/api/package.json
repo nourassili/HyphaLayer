@@ -1,0 +1,33 @@
+{
+  "name": "@hyphalayer/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "worker": "tsx watch src/queue/worker.ts",
+    "typecheck": "tsc --noEmit",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio"
+  },
+  "dependencies": {
+    "@hyphalayer/types": "*",
+    "better-auth": "^1.1.0",
+    "bullmq": "^5.0.0",
+    "dotenv": "^18.0.10",
+    "drizzle-orm": "^0.38.0",
+    "express": "^4.21.0",
+    "ioredis": "^5.3.0",
+    "multer": "^1.4.5-lts.1",
+    "postgres": "^3.4.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.0",
+    "@types/multer": "^1.4.0",
+    "@types/node": "^22.0.0",
+    "drizzle-kit": "^0.29.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
