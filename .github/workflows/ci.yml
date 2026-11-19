@@ -39,8 +39,15 @@ jobs:
       - name: Typecheck scanner
         run: npm run typecheck --workspace=scanner
 
+      - name: Typecheck pdf-extract
+        run: npm run typecheck --workspace=packages/pdf-extract
+
       - name: Typecheck api
         run: npm run typecheck --workspace=apps/api
 
-      - name: Run scanner tests
-        run: npm test --workspace=scanner
+      # Page rendering and the scanner tests drive a real browser.
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run tests
+        run: npm test

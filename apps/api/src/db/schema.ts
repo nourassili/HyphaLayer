@@ -9,7 +9,10 @@ import {
   jsonb,
   unique,
   index,
+  check,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { DOCUMENT_STATUSES } from "@hyphalayer/types";
 
 // ---------------------------------------------------------------------------
 // Better Auth tables — managed by Better Auth, defined here so drizzle-kit
@@ -120,8 +123,9 @@ export const documents = pgTable(
     pageCount: integer("page_count"),
     pdfVersion: text("pdf_version"),
     producer: text("producer"),
-    // queued → extracting → extracted → assessing → ready → failed
+    // queued → extracting → extracted → assessing → ready → failed (see documents/lifecycle.ts)
     status: text("status").notNull().default("queued"),
+    // Why the document is in "failed". Required in that state, cleared when it leaves it.
     errorMessage: text("error_message"),
     uploadedBy: text("uploaded_by"),                // Better Auth user id
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -132,6 +136,8 @@ export const documents = pgTable(
     orgHashUniq: unique("documents_org_hash_uniq").on(t.orgId, t.fileHash),
     orgIdIdx: index("documents_org_id_idx").on(t.orgId),
     statusIdx: index("documents_status_idx").on(t.status),
+    statusValid: check("documents_status_valid", sql.raw(`status in (${DOCUMENT_STATUSES.map((v) => `'${v}'`).join(", ")})`)),
+    failedHasReason: check("documents_failed_has_reason", sql`status <> 'failed' or (error_message is not null and error_message <> '')`),
   })
 );
 
@@ -152,6 +158,8 @@ export const documentMetadata = pgTable("document_metadata", {
   hasText: boolean("has_text"),
   hasAcroform: boolean("has_acroform"),
   textSample: text("text_sample"),                  // first ~4000 chars
+  rawMetadata: jsonb("raw_metadata"),               // as written in the file: Info dict, /Lang, header, ...
+  normalizedMetadata: jsonb("normalized_metadata"), // cleaned copy: trimmed title, BCP 47 language, ISO dates
   modifiedAt: text("modified_at"),                  // ISO date from PDF metadata
   isArchiveCandidate: boolean("is_archive_candidate"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -191,8 +199,28 @@ export const extractedElements = pgTable(
 );
 
 // ---------------------------------------------------------------------------
-// Rendered pages — PNG stored locally (or S3 later)
-// Only pages with figures, tables, or flagged anomalies are rendered
+// Extractions — the full payload the LLM layer reads, one per document per
+// schema version. Stored so assessments can be re-run without re-extracting.
+// ---------------------------------------------------------------------------
+export const documentExtractions = pgTable(
+  "document_extractions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    documentId: uuid("document_id")
+      .notNull()
+      .references(() => documents.id, { onDelete: "cascade" }),
+    schemaVersion: integer("schema_version").notNull(),
+    payload: jsonb("payload").notNull(),           // ExtractionPayload from @hyphalayer/types
+    extractedAt: timestamp("extracted_at", { withTimezone: true }).notNull(),
+  },
+  (t) => ({
+    docVersionUniq: unique("document_extractions_doc_version_uniq").on(t.documentId, t.schemaVersion),
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Rendered pages — PNG stored locally (or S3 later); storage_path is the key
+// Page 1 is always rendered, plus pages with figures or tables
 // ---------------------------------------------------------------------------
 export const renderedPages = pgTable(
   "rendered_pages",

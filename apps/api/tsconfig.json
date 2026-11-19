@@ -3,8 +3,16 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
-      "@hyphalayer/types": ["../../packages/types/src/index.ts"]
+      "@hyphalayer/types": [
+        "../../packages/types/src/index.ts"
+      ],
+      "@hyphalayer/pdf-extract": [
+        "../../packages/pdf-extract/src/index.ts"
+      ]
     }
   },
-  "include": ["src"]
+  "include": [
+    "src",
+    "test"
+  ]
 }

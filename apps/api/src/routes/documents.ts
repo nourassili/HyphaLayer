@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { db } from "../db/index.ts";
 import { documents } from "../db/schema.ts";
 import { eq, and } from "drizzle-orm";
+import type { DocumentStatus, DocumentStatusResponse } from "@hyphalayer/types";
 import { storage } from "../storage/index.ts";
 import { pdfAnalysisQueue } from "../queue/index.ts";
 import { requireAuth, type AuthedRequest } from "../middleware/requireAuth.ts";
@@ -82,6 +83,27 @@ documentsRouter.post(
     res.status(201).json({ document: doc, deduplicated: false });
   }
 );
+
+// GET /api/documents/:id/status
+// Small and cheap on purpose: the frontend polls this while a document is processing.
+documentsRouter.get("/:id/status", requireAuth, async (req, res) => {
+  const authed = req as AuthedRequest;
+  const doc = await db.query.documents.findFirst({
+    columns: { id: true, status: true, errorMessage: true, updatedAt: true },
+    where: and(eq(documents.id, req.params.id), eq(documents.orgId, authed.session.orgId)),
+  });
+  if (!doc) {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+  const body: DocumentStatusResponse = {
+    id: doc.id,
+    status: doc.status as DocumentStatus,
+    errorMessage: doc.errorMessage,
+    updatedAt: doc.updatedAt.toISOString(),
+  };
+  res.json(body);
+});
 
 // GET /api/documents/:id
 documentsRouter.get("/:id", requireAuth, async (req, res) => {

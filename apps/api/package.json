@@ -8,9 +8,11 @@
     "worker": "tsx watch src/queue/worker.ts",
     "typecheck": "tsc --noEmit",
     "db:push": "drizzle-kit push",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "@hyphalayer/pdf-extract": "*",
     "@hyphalayer/types": "*",
     "better-auth": "^1.1.0",
     "bullmq": "^5.0.0",

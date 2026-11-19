@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm test --workspace=scanner",
+    "test": "npm test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present"
   }
 }
