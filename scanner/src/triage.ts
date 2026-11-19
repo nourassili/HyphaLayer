@@ -25,8 +25,12 @@ export const USE_LABELS: Record<PdfUse, string> = {
 /**
  * Words that mark a page, or a file name, as part of getting something done:
  * paying, applying, requesting, registering. Matched against whole words in the path.
+ *
+ * "service" / "services" is not included. Many municipal sites use /services/ as a
+ * section for everything (news, bylaws, budgets), so matching it would flag almost
+ * every PDF as still in use.
  */
-const SERVICE_WORD = /^(?:pay\w*|bill\w*|permits?|licen[sc]es?|applica\w*|apply|forms?|regist\w*|requests?|renew\w*|enroll\w*|signup|services?)$/;
+const SERVICE_WORD = /^(?:pay\w*|bill\w*|permits?|licen[sc]es?|applica\w*|apply|forms?|regist\w*|requests?|renew\w*|enroll\w*|signup)$/;
 
 function words(url: string): string[] {
   try {
