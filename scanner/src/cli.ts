@@ -4,13 +4,15 @@ import { parseArgs } from "node:util";
 import { compareScans, parseScan, serializeScan } from "./compare.ts";
 import { crawl } from "./crawl.ts";
 import { renderReport } from "./report.ts";
+import { complianceDateFor, parseComplianceDate } from "./triage.ts";
 import { loadEnvFile, reviewScan } from "./review.ts";
 
 const USAGE =
   "Usage: npm run scan -- <url> [--max-pages 30] [--out reports/report.html] [--delay-ms 1000]\n" +
   "                       [--skip-pdfs] [--max-pdfs 100] [--max-verify 100]\n" +
   "                       [--seed <url>]... [--sitemap] [--json <path>] [--compare previous.json] [--skip-review]\n" +
-  "                       [--ignore-robots]";
+  "                       [--ignore-robots]\n" +
+  "                       [--population 25000 | --compliance-date 2028-04-26]";
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -28,6 +30,8 @@ async function main() {
       compare: { type: "string" },
       "skip-review": { type: "boolean", default: false },
       "ignore-robots": { type: "boolean", default: false },
+      population: { type: "string" },
+      "compliance-date": { type: "string" },
     },
   });
 
@@ -54,6 +58,22 @@ async function main() {
   if (!Number.isInteger(maxPdfs) || maxPdfs < 0 || !Number.isInteger(maxVerify) || maxVerify < 0) {
     console.error(`Invalid --max-pdfs or --max-verify.\n${USAGE}`);
     process.exit(2);
+  }
+
+  let complianceDate: string | undefined;
+  if (values["compliance-date"] !== undefined) {
+    complianceDate = parseComplianceDate(values["compliance-date"]) ?? undefined;
+    if (!complianceDate) {
+      console.error(`Invalid --compliance-date (use YYYY-MM-DD).\n${USAGE}`);
+      process.exit(2);
+    }
+  } else if (values.population !== undefined) {
+    const population = Number(values.population);
+    if (!Number.isInteger(population) || population < 0) {
+      console.error(`Invalid --population.\n${USAGE}`);
+      process.exit(2);
+    }
+    complianceDate = complianceDateFor(population);
   }
 
   // Read the previous scan first so a bad path fails before a long crawl.
@@ -84,6 +104,7 @@ async function main() {
     maxPdfs: values["skip-pdfs"] ? undefined : maxPdfs,
     evidenceDir: out.replace(/\.html?$/i, "") + "-evidence",
     ignoreRobots: values["ignore-robots"],
+    complianceDate,
   });
   await mkdir(dirname(out), { recursive: true });
   const comparison = previous ? compareScans(previous, summary) : undefined;

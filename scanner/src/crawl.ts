@@ -9,6 +9,7 @@ import { inspectPdf } from "./pdf.ts";
 import { pickPlatform } from "./platform.ts";
 import { ALLOW_ALL, blockedReason, loadRobots, USER_AGENT } from "./robots.ts";
 import type { Robots } from "./robots.ts";
+import { DEFAULT_COMPLIANCE_DATE, withUse } from "./triage.ts";
 import { isKeyPage, loadSitemapUrls } from "./sitemap.ts";
 
 export interface CrawlOptions {
@@ -31,6 +32,8 @@ export interface CrawlOptions {
   evidenceDir?: string;
   /** Skip robots.txt. Only for sites you own or have permission to scan. Default false. */
   ignoreRobots?: boolean;
+  /** YYYY-MM-DD. PDFs dated before this and not linked from a service page are possible archive candidates. */
+  complianceDate?: string;
 }
 
 /** A short file name for a page screenshot. */
@@ -169,6 +172,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   const start = new URL(opts.startUrl);
   const origin = start.origin;
   const timeout = opts.timeoutMs ?? 30_000;
+  const complianceDate = opts.complianceDate ?? DEFAULT_COMPLIANCE_DATE;
   const maxVerify = opts.maxVerify ?? 100;
 
   if (opts.evidenceDir) await mkdir(opts.evidenceDir, { recursive: true });
@@ -359,7 +363,8 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
     platform: pickPlatform(pages.map((p) => p.platform)),
     pdfLinks: [...pdfs].sort(),
     pdfsInspected: opts.maxPdfs !== undefined,
-    pdfs: pdfResults,
+    pdfs: withUse(pdfResults, pages, complianceDate),
+    complianceDate: opts.maxPdfs !== undefined ? complianceDate : undefined,
     pdfsNotInspected,
     unscanned: pending(),
     evidenceDir: opts.evidenceDir,

@@ -116,6 +116,16 @@ export interface DocFailure {
   httpStatus?: number;
 }
 
+/**
+ * A first guess about the ADA pre-existing documents exception. A hint, never a verdict:
+ * the exception also depends on whether the file is still used to reach a service.
+ */
+export type PdfUse =
+  | "in-use" // linked from a service page, or named like a form
+  | "pre-deadline" // dated before the compliance date and not linked from a service page
+  | "after-deadline" // dated on or after the compliance date
+  | "unknown"; // no usable date
+
 export interface PdfResult {
   url: string;
   hint: PdfHint;
@@ -136,8 +146,13 @@ export interface PdfResult {
   structure?: PdfStructure;
   /** ISO date from the PDF's modification date or the Last-Modified header. */
   modified?: string | null;
-  /** True when the file looks old. A hint only; the archive exception depends on more than age. */
+  /** True when the file is over 3 years old. Superseded by `use`, kept so older saved scans still read. */
   archiveCandidate?: boolean;
+  /** Pages that link to this file. Empty when it was found only in a sitemap. */
+  linkedFrom?: string[];
+  use?: PdfUse;
+  /** One plain sentence on why `use` was chosen. */
+  useReason?: string;
 }
 
 export interface ScanSummary {
@@ -153,6 +168,8 @@ export interface ScanSummary {
   pdfs: PdfResult[];
   /** PDF links beyond the --max-pdfs limit, which were listed but not analyzed. */
   pdfsNotInspected: number;
+  /** The date `use` was judged against (YYYY-MM-DD). Absent on scans saved before this field existed. */
+  complianceDate?: string;
   /** URLs still waiting when the page limit was reached. Absent on scans saved before this field existed. */
   unscanned?: number;
   /** Directory of full-page screenshots, when the crawl was asked to save them. */
