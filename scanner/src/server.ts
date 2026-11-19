@@ -2,10 +2,10 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { fail, groupFailures, ok } from "./contract.ts";
-import type { ApiResponse, DocumentSummary, FailureGroup } from "./contract.ts";
+import { DOC_DECISIONS, decisionOf, fail, groupFailures, ok } from "./contract.ts";
+import type { ApiResponse, DocDecision, DocumentSummary, FailureGroup } from "./contract.ts";
 import { crawl } from "./crawl.ts";
-import { MAX_BATCH, listRecords, readRecord, uploadBatch } from "./documents.ts";
+import { MAX_BATCH, documentsToCsv, listRecords, readRecord, setDecision, uploadBatch } from "./documents.ts";
 import type { DocumentRecord, FetchOne } from "./documents.ts";
 import { fetchPdf } from "./pdf.ts";
 import { pdfAction, pdfNextStep } from "./pdfActions.ts";
@@ -132,7 +132,14 @@ function rowOf(r: DocumentRecord): DocumentRow {
     useReason: r.useReason,
     action: r.action,
     nextStep: r.nextStep,
+    decision: decisionOf(r),
+    decidedAt: r.decidedAt,
+    decisionNote: r.decisionNote,
   };
+}
+
+function emptyByDecision(): Record<DocDecision, number> {
+  return { fix: 0, archive: 0, keep: 0, replace: 0, undecided: 0 };
 }
 
 function sameText(a: string, b: string): boolean {
@@ -334,6 +341,36 @@ export function createApp(opts: AppOptions) {
           }
         }
 
+        if (req.method === "GET" && path === "/api/documents/export.csv") {
+          const decisionFilter = url.searchParams.get("decision");
+          if (decisionFilter && !DOC_DECISIONS.includes(decisionFilter as DocDecision)) {
+            return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+          }
+          const actionFilter = url.searchParams.get("action");
+          const ACTIONS: PdfAction[] = ["fix", "archive-review", "human"];
+          if (actionFilter && !ACTIONS.includes(actionFilter as PdfAction)) {
+            return send(res, 400, fail("INVALID_ACTION", `Action must be one of: ${ACTIONS.join(", ")}.`));
+          }
+          const all = (await listRecords(storage))
+            .filter((r) => !decisionFilter || decisionOf(r) === decisionFilter)
+            .filter((r) => {
+              if (!actionFilter) return true;
+              const action =
+                r.action ??
+                (r.hint ? pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate }) : undefined);
+              return action === actionFilter;
+            })
+            .sort((a, b) => a.url.localeCompare(b.url));
+          const csv = documentsToCsv(all);
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="pdf-decisions.csv"`,
+            "Cache-Control": "no-store",
+          });
+          res.end(csv);
+          return;
+        }
+
         if (req.method === "GET" && path === "/api/documents") {
           const status = url.searchParams.get("status");
           if (status && !DOC_STATUSES.includes(status as DocStatus)) {
@@ -344,9 +381,14 @@ export function createApp(opts: AppOptions) {
           if (actionFilter && !ACTIONS.includes(actionFilter as PdfAction)) {
             return send(res, 400, fail("INVALID_ACTION", `Action must be one of: ${ACTIONS.join(", ")}.`));
           }
+          const decisionFilter = url.searchParams.get("decision");
+          if (decisionFilter && !DOC_DECISIONS.includes(decisionFilter as DocDecision)) {
+            return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+          }
           const pageSize = positiveInt(url.searchParams.get("pageSize"), 25, MAX_PAGE_SIZE);
           const all = (await listRecords(storage))
             .filter((r) => !status || r.status === status)
+            .filter((r) => !decisionFilter || decisionOf(r) === decisionFilter)
             .filter((r) => {
               if (!actionFilter) return true;
               const action =
@@ -366,19 +408,51 @@ export function createApp(opts: AppOptions) {
           const counts = Object.fromEntries(DOC_STATUSES.map((s) => [s, 0])) as Record<DocStatus, number>;
           const byHint: Partial<Record<PdfHint, number>> = {};
           const byAction: Record<PdfAction, number> = { fix: 0, "archive-review": 0, human: 0 };
+          const byDecision = emptyByDecision();
           let archiveCandidates = 0;
           for (const r of all) {
             counts[r.status]++;
             if (r.hint) byHint[r.hint] = (byHint[r.hint] ?? 0) + 1;
             if (r.action) byAction[r.action]++;
             else if (r.hint) byAction[pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate })]++;
+            byDecision[decisionOf(r)]++;
             if (r.analysis?.archiveCandidate || r.use === "pre-deadline") archiveCandidates++;
           }
-          const summary: DocumentSummary = { total: all.length, counts, byHint, archiveCandidates, byAction };
+          const summary: DocumentSummary = {
+            total: all.length,
+            counts,
+            byHint,
+            archiveCandidates,
+            byAction,
+            byDecision,
+            undecided: byDecision.undecided,
+          };
           return send(res, 200, ok(summary));
         }
 
         const doc = /^\/api\/documents\/([a-f0-9]{16})$/.exec(path);
+        if (doc && req.method === "PATCH") {
+          const body = (await readJson(req)) as { decision?: unknown; decisionNote?: unknown };
+          if (typeof body.decision !== "string" || !DOC_DECISIONS.includes(body.decision as DocDecision)) {
+            return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+          }
+          if (body.decisionNote !== undefined && typeof body.decisionNote !== "string") {
+            return send(res, 400, fail("INVALID_NOTE", "decisionNote must be text when provided."));
+          }
+          const note = typeof body.decisionNote === "string" ? body.decisionNote : undefined;
+          if (note !== undefined && note.length > 500) {
+            return send(res, 400, fail("NOTE_TOO_LONG", "Keep the note under 500 characters."));
+          }
+          const updated = await setDecision(storage, doc[1], {
+            decision: body.decision as DocDecision,
+            decisionNote: note,
+          });
+          if (!updated) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
+          const detail: DocumentDetail = { ...rowOf(updated), analysis: updated.analysis };
+          if (updated.sha256) detail.fileUrl = await storage.signedUrl(`pdfs/${updated.sha256}.pdf`, FILE_LINK_SECONDS);
+          return send(res, 200, ok(detail));
+        }
+
         if (req.method === "GET" && doc) {
           const record = await readRecord(storage, doc[1]);
           if (!record) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));

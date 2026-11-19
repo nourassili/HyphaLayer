@@ -240,12 +240,24 @@ export const PAGE_HTML = `<!doctype html>
 
     <!-- 3. Analyze -->
     <section class="panel" role="tabpanel" id="panel-analyze" aria-labelledby="tab-analyze" hidden>
-      <h2>Analyze stored PDFs</h2>
-      <p class="intro">A background <b>worker</b> sorts each stored PDF into what to do next: <b>likely fix</b>, <b>review for archive</b>, or <b>needs a human</b>. That cut uses structure (tagged, text, title) and whether the file looks still in use. Hints only — a person still decides. This list updates while files are waiting.</p>
+      <h2>Decide on stored PDFs</h2>
+      <p class="intro">Work through each file and record a decision: <b>fix</b>, <b>archive</b>, <b>keep</b>, or <b>replace with a web page</b>. The system suggests a starting bucket; you make the call. Download a CSV when you want a list for a remediator or archive review.</p>
       <div id="worker-note"></div>
+      <p id="msg-analyze" role="status"></p>
       <div id="summary"></div>
+      <div id="decision-glance"></div>
       <div id="action-glance"></div>
       <div class="toolbar">
+        <div class="field"><label for="decision-filter">Decision</label>
+          <select id="decision-filter">
+            <option value="undecided" selected>Undecided (queue)</option>
+            <option value="">All decisions</option>
+            <option value="fix">Fix</option>
+            <option value="archive">Archive</option>
+            <option value="keep">Keep</option>
+            <option value="replace">Replace with web page</option>
+          </select>
+        </div>
         <div class="field"><label for="filter">Status</label>
           <select id="filter">
             <option value="">All statuses</option>
@@ -256,13 +268,16 @@ export const PAGE_HTML = `<!doctype html>
             <option value="fetch_failed">Could not be downloaded</option>
           </select>
         </div>
-        <div class="field"><label for="action-filter">Action</label>
+        <div class="field"><label for="action-filter">Suggested</label>
           <select id="action-filter">
-            <option value="">All actions</option>
+            <option value="">All suggestions</option>
             <option value="fix">Likely fix</option>
             <option value="archive-review">Review for archive</option>
             <option value="human">Needs a human</option>
           </select>
+        </div>
+        <div class="row" style="align-self:end">
+          <a class="button quiet" id="export-csv" href="/api/documents/export.csv?decision=undecided">Download CSV</a>
         </div>
       </div>
       <div id="docs"></div>
@@ -289,16 +304,25 @@ const HINT = {
 const ACTION = {
   fix: ["Likely fix", "fix"], "archive-review": ["Review for archive", "archive"], human: ["Needs a human", "human"],
 };
+const DECISION = {
+  fix: ["Fix", "fix"], archive: ["Archive", "archive"], keep: ["Keep", "ok"], replace: ["Replace", "wait"], undecided: ["Undecided", "wait"],
+};
 const tag = (status) => { const s = STATUS[status] || [status, "wait"]; return "<span class='tag " + s[1] + "'>" + esc(s[0]) + "</span>"; };
 const actionTag = (action) => { const a = ACTION[action]; return a ? "<span class='tag " + a[1] + "'>" + esc(a[0]) + "</span>" : ""; };
+const decisionTag = (d) => { const x = DECISION[d || "undecided"]; return "<span class='tag " + x[1] + "'>" + esc(x[0]) + "</span>"; };
 const fileName = (u) => { try { const p = new URL(u).pathname.split("/").filter(Boolean).pop(); return decodeURIComponent(p || u); } catch { return u; } };
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
 const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 
-async function api(path, body) {
+async function api(path, body, method) {
   try {
-    const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
-    return await res.json();
+    const opts = body != null || method
+      ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: body != null ? JSON.stringify(body) : undefined }
+      : {};
+    const res = await fetch(path, opts);
+    const type = res.headers.get("content-type") || "";
+    if (type.includes("application/json")) return await res.json();
+    return { ok: res.ok, error: res.ok ? undefined : { code: "BAD_RESPONSE", message: "Unexpected response from the server." } };
   } catch {
     return { ok: false, error: { code: "NETWORK", message: "Could not reach the server. Check that it is still running." } };
   }
@@ -501,46 +525,83 @@ async function refreshCounts() {
     return null;
   }
   const c = sum.data.counts, waiting = c.fetched + c.analyzing;
+  const left = sum.data.undecided ?? sum.data.total;
   tabState("store", "idle", sum.data.total ? plural(sum.data.total, "PDF") + " stored" : "Nothing stored");
-  tabState("analyze", waiting ? "active" : c.analysis_failed ? "problem" : "idle",
-    sum.data.total === 0 ? "Nothing to analyze" : c.analyzed + " analyzed" + (waiting ? ", " + waiting + " waiting" : "") + (c.analysis_failed ? ", " + c.analysis_failed + " failed" : ""));
+  tabState("analyze", left ? "active" : waiting ? "active" : c.analysis_failed ? "problem" : "idle",
+    sum.data.total === 0 ? "Nothing to decide" : plural(left, "undecided"));
   return sum.data;
+}
+
+function exportHref() {
+  const q = new URLSearchParams();
+  const decision = $("decision-filter").value;
+  const action = $("action-filter").value;
+  if (decision) q.set("decision", decision);
+  if (action) q.set("action", action);
+  const s = q.toString();
+  return "/api/documents/export.csv" + (s ? "?" + s : "");
+}
+
+function decideButtons(id) {
+  return ["fix", "archive", "keep", "replace"].map((d) =>
+    "<button type='button' class='quiet' data-decide='" + d + "' data-id='" + esc(id) + "'>" + DECISION[d][0] + "</button>",
+  ).join("");
+}
+
+async function saveDecision(id, decision, text) {
+  const body = { decision };
+  if (text != null) body.decisionNote = text;
+  const res = await api("/api/documents/" + id, body, "PATCH");
+  if (!res.ok) { note("analyze", res.error.message, "bad"); return false; }
+  note("analyze", "");
+  await loadDocs();
+  return true;
 }
 
 async function loadDocs() {
   clearTimeout(docsTimer);
   const status = $("filter").value;
   const action = $("action-filter").value;
+  const decision = $("decision-filter").value;
+  $("export-csv").href = exportHref();
   const [list, sum] = await Promise.all([
-    api("/api/documents?page=" + docsPage + "&pageSize=" + PER_PAGE + (status ? "&status=" + status : "") + (action ? "&action=" + encodeURIComponent(action) : "")),
+    api("/api/documents?page=" + docsPage + "&pageSize=" + PER_PAGE + (status ? "&status=" + status : "") + (action ? "&action=" + encodeURIComponent(action) : "") + (decision ? "&decision=" + encodeURIComponent(decision) : "")),
     refreshCounts(),
   ]);
   if (!list.ok) {
-    $("summary").innerHTML = ""; $("action-glance").innerHTML = ""; $("worker-note").innerHTML = "";
+    $("summary").innerHTML = ""; $("decision-glance").innerHTML = ""; $("action-glance").innerHTML = ""; $("worker-note").innerHTML = "";
     $("docs").innerHTML = "<p class='empty'>" + esc(list.error.message) + "</p>";
     if (list.error.code === "UNAUTHORIZED") show(false);
     return;
   }
   const c = sum.counts, waiting = c.fetched + c.analyzing;
+  const bd = sum.byDecision || { fix: 0, archive: 0, keep: 0, replace: 0, undecided: sum.total };
   const ba = sum.byAction || { fix: 0, "archive-review": 0, human: 0 };
   $("worker-note").innerHTML = waiting
     ? "<p class='note warn'>" + plural(waiting, "file") + " waiting. If this number does not go down, the worker is not running. Start it in a terminal with <code>npm run worker</code>.</p>" : "";
-  $("summary").innerHTML = sum.total
-    ? glance([[sum.total, "documents stored"], [c.analyzed, "analyzed"], [waiting, "waiting"], [c.fetch_failed + c.analysis_failed, "failed"], [sum.archiveCandidates || 0, "possible archive candidates"]])
+  $("summary").innerHTML = "";
+  $("decision-glance").innerHTML = sum.total
+    ? "<div class='block'><h3>Decisions</h3><p class='sub'>" + plural(bd.undecided, "file") + " still need a decision.</p>" +
+      glance([[bd.undecided, "undecided"], [bd.fix, "fix"], [bd.archive, "archive"], [bd.keep, "keep"], [bd.replace, "replace"]]) + "</div>"
     : "";
   $("action-glance").innerHTML = c.analyzed
-    ? "<div class='block'><h3>What to do next</h3><p class='sub'>Hints from structure and whether each file looks still in use.</p>" +
+    ? "<div class='block'><h3>Suggested buckets</h3><p class='sub'>Hints only. Your decision above is what counts.</p>" +
       glance([[ba.fix, "likely fix"], [ba["archive-review"], "review for archive"], [ba.human, "need a human"]]) + "</div>"
     : "";
 
   if (!list.data.length) {
-    $("docs").innerHTML = "<p class='empty'>" + (status || action ? "No documents match this filter." : "Nothing stored yet. Add PDFs in the Store PDFs tab and they will appear here.") + "</p>";
+    const empty = !sum.total
+      ? "Nothing stored yet. Add PDFs in the Store PDFs tab and they will appear here."
+      : decision === "undecided" && !status && !action
+        ? "Nothing left to decide."
+        : "No documents match this filter.";
+    $("docs").innerHTML = "<p class='empty'>" + empty + "</p>";
   } else {
     const m = list.meta, last = Math.max(1, Math.ceil(m.total / m.pageSize)), from = (m.page - 1) * m.pageSize;
-    $("docs").innerHTML = "<div class='block'>" + tableHtml(["File", "Status", "Action", "Next step"], list.data.map((d) => [
+    $("docs").innerHTML = "<div class='block'>" + tableHtml(["File", "Decision", "Suggested", "Next step"], list.data.map((d) => [
       "<button type='button' class='link' data-id='" + esc(d.id) + "'>" + esc(fileName(d.url)) + "</button><span class='sub-line'>" + esc(hostOf(d.url)) + "</span>",
-      tag(d.status),
-      d.action ? actionTag(d.action) : "",
+      decisionTag(d.decision) + "<span class='sub-line'>" + decideButtons(d.id) + "</span>",
+      d.action ? actionTag(d.action) : tag(d.status),
       esc(d.nextStep || (d.hint ? HINT[d.hint] : d.failure ? d.failure.message : "")),
     ])) + (last > 1 ? pageButtons(m.page, last).replace("PAGER_COUNT", "Showing " + (from + 1) + " to " + (from + list.data.length) + " of " + m.total) : "") + "</div>";
     $("docs").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => { docsPage = Number(b.dataset.go); loadDocs(); }));
@@ -554,9 +615,12 @@ async function openDoc(id) {
   const d = res.data, a = d.analysis, s = a && a.structure;
   const row = (k, v) => "<dt>" + k + "</dt><dd>" + v + "</dd>";
   $("detail-body").innerHTML =
-    "<h2 id='detail-h'>" + esc(fileName(d.url)) + "</h2><p>" + tag(d.status) + (d.action ? " " + actionTag(d.action) : "") + "</p>" +
+    "<h2 id='detail-h'>" + esc(fileName(d.url)) + "</h2><p>" + decisionTag(d.decision) + " " + tag(d.status) + (d.action ? " " + actionTag(d.action) : "") + "</p>" +
+    (d.nextStep ? "<p class='note'>" + esc(d.nextStep) + "</p>" : "") +
+    "<div class='field'><label for='decision-note'>Note (optional)</label><input id='decision-note' type='text' maxlength='500' value='" + esc(d.decisionNote || "") + "'></div>" +
+    "<div class='row' id='decide-row'>" + decideButtons(d.id) +
+      "<button type='button' class='quiet' data-decide='undecided' data-id='" + esc(d.id) + "'>Clear</button></div>" +
     "<dl>" + row("Address", esc(d.url)) +
-    (d.nextStep ? row("Next step", esc(d.nextStep)) : "") +
     (d.hint ? row("Finding", esc(HINT[d.hint])) : "") +
     (d.useReason ? row("Use hint", esc(d.useReason)) : "") +
     (d.pages != null ? row("Pages", d.pages) : "") +
@@ -570,11 +634,21 @@ async function openDoc(id) {
     (a && a.textSample ? "<h3>Start of the text</h3><div class='sample'>" + esc(a.textSample) + "</div>" : "") +
     "<div class='row'>" + (d.fileUrl ? "<a class='button quiet' href='" + esc(d.fileUrl) + "' target='_blank' rel='noopener'>Open the stored file</a>" : "") + "<button type='button' id='close'>Close</button></div>";
   $("close").onclick = () => $("detail").close();
+  $("decide-row").querySelectorAll("[data-decide]").forEach((b) => b.addEventListener("click", async () => {
+    const ok = await saveDecision(b.dataset.id, b.dataset.decide, $("decision-note").value);
+    if (ok) $("detail").close();
+  }));
   $("detail").showModal();
 }
-$("docs").addEventListener("click", (e) => { const b = e.target.closest("button.link"); if (b) openDoc(b.dataset.id); });
+$("docs").addEventListener("click", async (e) => {
+  const decide = e.target.closest("[data-decide]");
+  if (decide) { await saveDecision(decide.dataset.id, decide.dataset.decide); return; }
+  const b = e.target.closest("button.link");
+  if (b) openDoc(b.dataset.id);
+});
 $("filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
 $("action-filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
+$("decision-filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
 
 /* ---------- Sign in and start up ---------- */
 $("login").addEventListener("submit", async (e) => {

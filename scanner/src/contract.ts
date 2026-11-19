@@ -50,6 +50,27 @@ export type DocStatus =
   | "analyzed"
   | "analysis_failed";
 
+/**
+ * What a person decided to do with a PDF. Separate from the system's suggested `action`.
+ * Missing on older records means undecided.
+ */
+export type DocDecision = "fix" | "archive" | "keep" | "replace" | "undecided";
+
+export const DOC_DECISIONS: DocDecision[] = ["fix", "archive", "keep", "replace", "undecided"];
+
+export const DECISION_LABELS: Record<DocDecision, string> = {
+  fix: "Fix",
+  archive: "Archive",
+  keep: "Keep",
+  replace: "Replace with web page",
+  undecided: "Undecided",
+};
+
+/** Treat missing decision as undecided for filters and counts. */
+export function decisionOf(r: { decision?: DocDecision }): DocDecision {
+  return r.decision && DOC_DECISIONS.includes(r.decision) ? r.decision : "undecided";
+}
+
 /** One line in the list of PDFs. */
 export interface DocumentRow {
   id: string;
@@ -68,6 +89,10 @@ export interface DocumentRow {
   /** What to do next: fix, review for archive, or needs a human. */
   action?: PdfAction;
   nextStep?: string;
+  /** Human decision; default undecided when absent. */
+  decision?: DocDecision;
+  decidedAt?: string;
+  decisionNote?: string;
 }
 
 /** Everything the side panel shows for one PDF. */
@@ -95,6 +120,9 @@ export interface DocumentSummary {
   byHint: Partial<Record<PdfHint, number>>;
   archiveCandidates: number;
   byAction: Record<PdfAction, number>;
+  byDecision: Record<DocDecision, number>;
+  /** How many still need a human decision. */
+  undecided: number;
 }
 
 export interface FailureGroup {

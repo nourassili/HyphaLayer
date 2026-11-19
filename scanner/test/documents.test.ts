@@ -131,6 +131,63 @@ test("document endpoints: batch, list, detail, summary", async () => {
   });
 });
 
+test("a decision can be set, filtered, exported, and survives re-analysis", async () => {
+  const storage = new MemoryStorage();
+  await withApp(storage, async (base, cookie) => {
+    const h = { Cookie: cookie, "Content-Type": "application/json" };
+    await fetch(`${base}/api/documents/batch`, { method: "POST", headers: h, body: JSON.stringify({ urls: [A] }) });
+    await processQueue(storage);
+    const id = (await listRecords(storage))[0].id;
+
+    const bad = await fetch(`${base}/api/documents/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ decision: "nope" }) });
+    assert.equal(bad.status, 400);
+
+    const set = await fetch(`${base}/api/documents/${id}`, {
+      method: "PATCH",
+      headers: h,
+      body: JSON.stringify({ decision: "archive", decisionNote: "old agenda" }),
+    });
+    const body = (await set.json()) as { data: { decision: string; decisionNote: string; decidedAt: string } };
+    assert.equal(set.status, 200);
+    assert.equal(body.data.decision, "archive");
+    assert.equal(body.data.decisionNote, "old agenda");
+    assert.ok(body.data.decidedAt);
+
+    const filtered = (await (await fetch(`${base}/api/documents?decision=archive`, { headers: { Cookie: cookie } })).json()) as {
+      data: { id: string }[];
+      meta: { total: number };
+    };
+    assert.equal(filtered.meta.total, 1);
+    assert.equal(filtered.data[0].id, id);
+
+    const summary = (await (await fetch(`${base}/api/documents/summary`, { headers: { Cookie: cookie } })).json()) as {
+      data: { byDecision: Record<string, number>; undecided: number };
+    };
+    assert.equal(summary.data.byDecision.archive, 1);
+    assert.equal(summary.data.undecided, 0);
+
+    const csv = await fetch(`${base}/api/documents/export.csv?decision=archive`, { headers: { Cookie: cookie } });
+    const text = await csv.text();
+    assert.equal(csv.headers.get("content-type")?.includes("text/csv"), true);
+    assert.match(text, /^url,decision,decisionNote,suggestedAction/);
+    assert.match(text, /archive/);
+    assert.match(text, /old agenda/);
+
+    await storage.put(`queue/${id}`, new Uint8Array());
+    await processQueue(storage);
+    const again = (await readRecord(storage, id))!;
+    assert.equal(again.decision, "archive");
+    assert.equal(again.decisionNote, "old agenda");
+    assert.equal(again.status, "analyzed");
+
+    const cleared = await fetch(`${base}/api/documents/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ decision: "undecided" }) });
+    const clearedBody = (await cleared.json()) as { data: { decision: string; decidedAt?: string } };
+    assert.equal(clearedBody.data.decision, "undecided");
+    assert.equal(clearedBody.data.decidedAt, undefined);
+    assert.equal((await fetch(`${base}/api/documents?decision=nope`, { headers: { Cookie: cookie } })).status, 400);
+  });
+});
+
 test("worker attaches use and an action when foundOn marks a service page", async () => {
   const storage = new MemoryStorage();
   await uploadBatch(storage, [{ url: A, foundOn: ["https://example.test/permits/apply"] }], await fakeFetch());

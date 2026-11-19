@@ -54,6 +54,7 @@ export async function processOne(
         archiveCandidate: result.archiveCandidate ?? false,
       };
       const actionInput = { hint: result.hint, use, archiveCandidate: analysis.archiveCandidate };
+      // Spread keeps decision / decidedAt / decisionNote from the existing record.
       next = {
         ...record,
         status: "analyzed",
