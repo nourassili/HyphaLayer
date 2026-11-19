@@ -96,11 +96,32 @@ export type PdfHint =
   | "encrypted"
   | "unreadable"; // could not be downloaded or parsed
 
+export type FailureStage = "fetch" | "analyze";
+
+/** Machine-readable reason, so failures can be counted and grouped in a report. */
+export type FailureCode =
+  | "HTTP_ERROR" // server answered with a non-2xx status
+  | "TIMEOUT"
+  | "NETWORK_ERROR" // DNS, connection reset, TLS and the like
+  | "TOO_LARGE"
+  | "NOT_PDF" // response body is not a PDF (often an HTML error page)
+  | "PARSE_ERROR" // downloaded, but the file could not be read
+  | "OVER_LIMIT"; // found, but left alone because of the --max-pdfs limit
+
+export interface DocFailure {
+  stage: FailureStage;
+  code: FailureCode;
+  message: string;
+  httpStatus?: number;
+}
+
 export interface PdfResult {
   url: string;
   hint: PdfHint;
-  /** Why the file could not be analyzed (hint "unreadable"), or other notes. */
+  /** Why the file could not be analyzed (hint "unreadable"), or other notes. Same text as failure.message. */
   note?: string;
+  /** Set when the file could not be fetched or analyzed (hint "unreadable"). */
+  failure?: DocFailure;
   bytes?: number;
   pages?: number;
   tagged?: boolean;

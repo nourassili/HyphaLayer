@@ -1,6 +1,6 @@
 import type { APIRequestContext } from "playwright";
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, PDFHexString } from "pdf-lib";
-import type { PdfHint, PdfResult, PdfStructure } from "./types.ts";
+import type { DocFailure, PdfHint, PdfResult, PdfStructure } from "./types.ts";
 
 /** Files larger than this are listed but not downloaded. */
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
@@ -209,8 +209,8 @@ function lastModifiedHeader(value: string | undefined): string | null {
   return Number.isNaN(t) ? null : new Date(t).toISOString();
 }
 
-function unreadable(url: string, note: string, extra: Partial<PdfResult> = {}): PdfResult {
-  return { url, hint: "unreadable", note, ...extra };
+function unreadable(url: string, failure: DocFailure, extra: Partial<PdfResult> = {}): PdfResult {
+  return { url, hint: "unreadable", note: failure.message, failure, ...extra };
 }
 
 export interface InspectOptions {
@@ -219,53 +219,105 @@ export interface InspectOptions {
   now?: Date;
 }
 
+/** What the crawler keeps from a download: the bytes, plus what the server said about them. */
+export interface FetchedPdf {
+  ok: true;
+  bytes: Uint8Array;
+  lastModified: string | null;
+}
+
+export interface FetchFailed {
+  ok: false;
+  failure: DocFailure;
+  /** Size in bytes when the server reported it or the body arrived. */
+  bytes?: number;
+  lastModified: string | null;
+}
+
+function tooLarge(length: number, maxBytes: number): DocFailure {
+  return {
+    stage: "fetch",
+    code: "TOO_LARGE",
+    message: `file is ${(length / 1024 / 1024).toFixed(0)} MB, over the ${maxBytes / 1024 / 1024} MB limit`,
+  };
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message.split("\n")[0] : String(err);
+}
+
 /**
- * Download one PDF and analyze it. Never throws: a file that cannot be
- * fetched or parsed comes back as hint "unreadable" with a note.
+ * Download one PDF without analyzing it. Never throws: a file that cannot be
+ * fetched, is too big, or is not a PDF comes back as a typed failure.
+ * This is the half of inspection that belongs with the crawler.
  */
-export async function inspectPdf(
+export async function fetchPdf(
   url: string,
   request: APIRequestContext,
-  opts: InspectOptions = {},
-): Promise<PdfResult> {
+  opts: Pick<InspectOptions, "timeoutMs" | "maxBytes"> = {},
+): Promise<FetchedPdf | FetchFailed> {
   const timeout = opts.timeoutMs ?? 30_000;
   const maxBytes = opts.maxBytes ?? MAX_PDF_BYTES;
-  let headerModified: string | null = null;
+  let lastModified: string | null = null;
 
   try {
     // A HEAD request lets an oversized file be skipped before it is downloaded.
     const head = await request.fetch(url, { method: "HEAD", timeout, failOnStatusCode: false }).catch(() => null);
     if (head?.ok()) {
       const length = Number(head.headers()["content-length"]);
-      headerModified = lastModifiedHeader(head.headers()["last-modified"]);
+      lastModified = lastModifiedHeader(head.headers()["last-modified"]);
       if (Number.isFinite(length) && length > maxBytes) {
-        return unreadable(url, `file is ${(length / 1024 / 1024).toFixed(0)} MB, over the ${maxBytes / 1024 / 1024} MB limit`, {
-          bytes: length,
-          modified: headerModified,
-          archiveCandidate: isOld(headerModified, opts.now),
-        });
+        return { ok: false, failure: tooLarge(length, maxBytes), bytes: length, lastModified };
       }
     }
 
     const res = await request.get(url, { timeout, failOnStatusCode: false });
-    if (!res.ok()) return unreadable(url, `HTTP ${res.status()}`);
-    headerModified ??= lastModifiedHeader(res.headers()["last-modified"]);
+    if (!res.ok()) {
+      return {
+        ok: false,
+        failure: { stage: "fetch", code: "HTTP_ERROR", message: `HTTP ${res.status()}`, httpStatus: res.status() },
+        lastModified,
+      };
+    }
+    lastModified ??= lastModifiedHeader(res.headers()["last-modified"]);
     const body = await res.body();
     if (body.length > maxBytes) {
-      return unreadable(url, `file is ${(body.length / 1024 / 1024).toFixed(0)} MB, over the ${maxBytes / 1024 / 1024} MB limit`, {
-        bytes: body.length,
-      });
+      return { ok: false, failure: tooLarge(body.length, maxBytes), bytes: body.length, lastModified };
     }
     if (!body.subarray(0, 1024).toString("latin1").includes("%PDF-")) {
-      return unreadable(url, "response is not a PDF", { bytes: body.length });
+      return {
+        ok: false,
+        failure: { stage: "fetch", code: "NOT_PDF", message: "response is not a PDF" },
+        bytes: body.length,
+        lastModified,
+      };
     }
+    return { ok: true, bytes: new Uint8Array(body), lastModified };
+  } catch (err) {
+    const message = errorMessage(err);
+    const code = /timeout/i.test(message) ? "TIMEOUT" : "NETWORK_ERROR";
+    return { ok: false, failure: { stage: "fetch", code, message }, lastModified };
+  }
+}
 
-    const analysis = await withTimeout(analyzePdf(new Uint8Array(body)), timeout, "analysis timed out");
-    const modified = analysis.modified ?? headerModified;
+/**
+ * Analyze bytes already in hand. Needs no browser and no network, so it can
+ * run anywhere the bytes can be read. Never throws.
+ */
+export async function analyzeFetched(
+  url: string,
+  bytes: Uint8Array,
+  lastModified: string | null,
+  opts: Pick<InspectOptions, "timeoutMs" | "now"> = {},
+): Promise<PdfResult> {
+  const timeout = opts.timeoutMs ?? 30_000;
+  try {
+    const analysis = await withTimeout(analyzePdf(bytes), timeout, "analysis timed out");
+    const modified = analysis.modified ?? lastModified;
     return {
       url,
       hint: triage(analysis),
-      bytes: body.length,
+      bytes: bytes.length,
       pages: analysis.pages,
       tagged: analysis.tagged,
       title: analysis.title,
@@ -277,9 +329,27 @@ export async function inspectPdf(
       archiveCandidate: isOld(modified, opts.now),
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message.split("\n")[0] : String(err);
-    return unreadable(url, message, { modified: headerModified });
+    const message = errorMessage(err);
+    const code = /timed out/i.test(message) ? "TIMEOUT" : "PARSE_ERROR";
+    return unreadable(url, { stage: "analyze", code, message }, { bytes: bytes.length, modified: lastModified });
   }
+}
+
+/** Download one PDF and analyze it: fetchPdf then analyzeFetched. Never throws. */
+export async function inspectPdf(
+  url: string,
+  request: APIRequestContext,
+  opts: InspectOptions = {},
+): Promise<PdfResult> {
+  const fetched = await fetchPdf(url, request, opts);
+  if (!fetched.ok) {
+    return unreadable(url, fetched.failure, {
+      bytes: fetched.bytes,
+      modified: fetched.lastModified,
+      archiveCandidate: isOld(fetched.lastModified, opts.now),
+    });
+  }
+  return analyzeFetched(url, fetched.bytes, fetched.lastModified, opts);
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
