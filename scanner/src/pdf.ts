@@ -1,14 +1,19 @@
 import type { APIRequestContext } from "playwright";
-import { PDFBool, PDFDict, PDFDocument, PDFName, PDFString, PDFHexString } from "pdf-lib";
-import { readStructureTree, sampleText } from "@hyphalayer/pdf-extract";
+import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, PDFHexString } from "pdf-lib";
 import type { PdfHint, PdfResult, PdfStructure } from "./types.ts";
 
 /** Files larger than this are listed but not downloaded. */
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+/** Text is only looked for on the first few pages; that is enough to tell a text PDF from a scan. */
+const TEXT_PAGES = 3;
+/** How much of that text is kept for a later review step. */
+const MAX_TEXT_SAMPLE = 4_000;
+/** Fewer non-space characters than this on the sampled pages counts as "no text". */
+const MIN_TEXT_CHARS = 25;
 /** A file not modified for this long is flagged as a possible archive candidate. */
 const ARCHIVE_AGE_YEARS = 3;
-/** The scan reads less of the tree than an extraction does, to keep a crawl of many files quick. */
-const STRUCT_LIMITS = { maxNodes: 2_000, maxDepth: 12 };
+const MAX_STRUCT_NODES = 2_000;
+const MAX_STRUCT_DEPTH = 12;
 const MAX_HEADINGS = 20;
 
 export const PDF_HINT_LABELS: Record<PdfHint, string> = {
@@ -70,16 +75,47 @@ export function structureLabel(s: PdfStructure): string {
   return parts.join("; ");
 }
 
-/** Count headings, tables, and figures from the structure tree. The walk itself lives in @hyphalayer/pdf-extract. */
+/** Walk the structure tree. Stops early on a huge or cyclic tree so one bad file cannot hang the scan. */
 export function readStructure(doc: PDFDocument): PdfStructure {
-  const tree = readStructureTree(doc, STRUCT_LIMITS);
-  return {
-    headings: tree.headings.slice(0, MAX_HEADINGS).map((h) => (h.text ? `H${h.level}: ${h.text.slice(0, 80)}` : `H${h.level}`)),
-    tables: tree.tables.length,
-    headerCells: tree.tables.reduce((n, t) => n + t.headerCells, 0),
-    figures: tree.figures.length,
-    figuresWithAlt: tree.figures.filter((f) => f.alt || f.actualText).length,
-  };
+  const acc = emptyStructure();
+  const root = safe(() => doc.catalog.lookup(PDFName.of("StructTreeRoot")));
+  if (!(root instanceof PDFDict)) return acc;
+  walkStruct(root, doc, acc, 0, new Set());
+  return acc;
+}
+
+function walkStruct(node: unknown, doc: PDFDocument, acc: PdfStructure, depth: number, seen: Set<string>): void {
+  if (node == null || depth > MAX_STRUCT_DEPTH || seen.size > MAX_STRUCT_NODES) return;
+  if (node instanceof PDFRef) {
+    const key = node.toString();
+    if (seen.has(key)) return;
+    seen.add(key);
+    walkStruct(safe(() => doc.context.lookup(node)), doc, acc, depth, seen);
+    return;
+  }
+  if (node instanceof PDFArray) {
+    for (let i = 0; i < node.size(); i++) walkStruct(safe(() => node.lookup(i)), doc, acc, depth + 1, seen);
+    return;
+  }
+  if (!(node instanceof PDFDict)) return;
+  const type = decodeText(safe(() => node.get(PDFName.of("S"))));
+  if (type && /^H[1-6]$/.test(type) && acc.headings.length < MAX_HEADINGS) {
+    const text = textOf(doc, safe(() => node.lookup(PDFName.of("ActualText"))));
+    acc.headings.push(text ? `${type}: ${text.slice(0, 80)}` : type);
+  }
+  if (type === "Table") acc.tables++;
+  if (type === "TH") acc.headerCells++;
+  if (type === "Figure") {
+    acc.figures++;
+    const alt = textOf(doc, safe(() => node.lookup(PDFName.of("Alt")))) ?? textOf(doc, safe(() => node.lookup(PDFName.of("ActualText"))));
+    if (alt) acc.figuresWithAlt++;
+  }
+  walkStruct(safe(() => node.lookup(PDFName.of("K"))), doc, acc, depth + 1, seen);
+}
+
+function textOf(doc: PDFDocument, value: unknown): string | null {
+  if (value instanceof PDFRef) return textOf(doc, safe(() => doc.context.lookup(value)));
+  return decodeText(value);
 }
 
 /** Read structure facts from the document catalog and sample the text of the first pages. */
@@ -110,6 +146,42 @@ export async function analyzePdf(bytes: Uint8Array): Promise<PdfAnalysis> {
     encrypted,
     modified: modified && !Number.isNaN(modified.getTime()) ? modified.toISOString() : null,
   };
+}
+
+async function sampleText(bytes: Uint8Array): Promise<{ hasText: boolean; sample: string }> {
+  // Loaded on demand: pdf.js is large and only needed when PDFs are inspected.
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  // pdf.js takes ownership of the buffer it is given, so hand it a copy.
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(bytes),
+    disableFontFace: true,
+    useSystemFonts: false,
+    verbosity: 0,
+  });
+  const pdf = await task.promise;
+  try {
+    let chars = 0;
+    const parts: string[] = [];
+    let sampleLen = 0;
+    const last = Math.min(pdf.numPages, TEXT_PAGES);
+    for (let n = 1; n <= last; n++) {
+      const page = await pdf.getPage(n);
+      const content = await page.getTextContent();
+      for (const item of content.items) {
+        if (!("str" in item)) continue;
+        chars += item.str.replace(/\s+/g, "").length;
+        if (sampleLen < MAX_TEXT_SAMPLE) {
+          parts.push(item.str);
+          sampleLen += item.str.length;
+        }
+      }
+      page.cleanup();
+    }
+    const sample = parts.join(" ").replace(/\s+/g, " ").trim().slice(0, MAX_TEXT_SAMPLE);
+    return { hasText: chars >= MIN_TEXT_CHARS, sample };
+  } finally {
+    await task.destroy();
+  }
 }
 
 /** First-pass triage from the analysis. Hints only; a person decides what to do with each file. */
