@@ -7,6 +7,8 @@ import type { PageResult, PdfResult, ScanSummary, SkippedPage } from "./types.ts
 import { groupFindings } from "./group.ts";
 import { inspectPdf } from "./pdf.ts";
 import { pickPlatform } from "./platform.ts";
+import { ALLOW_ALL, blockedReason, loadRobots, USER_AGENT } from "./robots.ts";
+import type { Robots } from "./robots.ts";
 import { isKeyPage, loadSitemapUrls } from "./sitemap.ts";
 
 export interface CrawlOptions {
@@ -27,6 +29,8 @@ export interface CrawlOptions {
   maxPdfs?: number;
   /** When set, write one full-page screenshot per scanned page into this directory. */
   evidenceDir?: string;
+  /** Skip robots.txt. Only for sites you own or have permission to scan. Default false. */
+  ignoreRobots?: boolean;
 }
 
 /** A short file name for a page screenshot. */
@@ -170,8 +174,24 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   if (opts.evidenceDir) await mkdir(opts.evidenceDir, { recursive: true });
 
   const browser = await chromium.launch();
-  const context = await browser.newContext();
+  const context = await browser.newContext({ userAgent: USER_AGENT });
   const page = await context.newPage();
+
+  // robots.txt is read once per origin. Documents can live on another host of the same site.
+  const robotsByOrigin = new Map<string, Robots>();
+  const robotsFor = async (url: string): Promise<Robots> => {
+    if (opts.ignoreRobots) return ALLOW_ALL;
+    const o = new URL(url).origin;
+    let r = robotsByOrigin.get(o);
+    if (!r) {
+      r = await loadRobots(context.request, o, timeout);
+      robotsByOrigin.set(o, r);
+    }
+    return r;
+  };
+  // The site's own crawl-delay, when longer than ours, sets the pace.
+  const startRobots = await robotsFor(start.href);
+  const delayMs = Math.max(opts.delayMs, startRobots.crawlDelayMs);
 
   const queue: string[] = [normalizeLink(start.href, start.href, origin)!];
   /** Sitemap URLs for resident services. Scanned only after links from pages that loaded. */
@@ -251,6 +271,11 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
       const url = (queue.shift() ?? sitemapKey.shift() ?? sitemapRest.shift())!;
       // The shifted URL sat before the discovery point. Keep that point lined up.
       if (fromQueue && liveAt > 0) liveAt--;
+      const pageRobots = await robotsFor(url);
+      if (!pageRobots.allows(url)) {
+        skipped.push({ url, reason: blockedReason(pageRobots) });
+        continue;
+      }
       try {
         const response = await page.goto(url, { waitUntil: "load", timeout });
         const type = response?.headers()["content-type"] ?? "";
@@ -278,8 +303,9 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
             let kind = probed.get(link.url);
             if (kind === undefined) {
               if (verifyRequests >= maxVerify) continue;
+              if (!(await robotsFor(link.url)).allows(link.url)) continue;
               verifyRequests++;
-              if (opts.delayMs > 0) await sleep(opts.delayMs);
+              if (delayMs > 0) await sleep(delayMs);
               kind = await probeDocument(context.request, link.url, timeout);
               probed.set(link.url, kind);
             }
@@ -298,7 +324,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
       } catch (err) {
         skipped.push({ url, reason: err instanceof Error ? err.message.split("\n")[0] : String(err) });
       }
-      if (pending() > 0 && pages.length < opts.maxPages) await sleep(opts.delayMs);
+      if (pending() > 0 && pages.length < opts.maxPages) await sleep(delayMs);
     }
 
     if (opts.maxPdfs !== undefined) {
@@ -306,7 +332,18 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
       const chosen = list.slice(0, opts.maxPdfs);
       pdfsNotInspected = list.length - chosen.length;
       for (const [i, url] of chosen.entries()) {
-        if (i > 0 && opts.delayMs > 0) await sleep(opts.delayMs);
+        const pdfRobots = await robotsFor(url);
+        if (!pdfRobots.allows(url)) {
+          const note = blockedReason(pdfRobots);
+          pdfResults.push({
+            url,
+            hint: "unreadable",
+            note,
+            failure: { stage: "fetch", code: "ROBOTS_BLOCKED", message: note },
+          });
+          continue;
+        }
+        if (i > 0 && delayMs > 0) await sleep(delayMs);
         pdfResults.push(await inspectPdf(url, context.request, { timeoutMs: timeout }));
       }
     }

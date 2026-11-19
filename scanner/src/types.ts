@@ -106,7 +106,8 @@ export type FailureCode =
   | "TOO_LARGE"
   | "NOT_PDF" // response body is not a PDF (often an HTML error page)
   | "PARSE_ERROR" // downloaded, but the file could not be read
-  | "OVER_LIMIT"; // found, but left alone because of the --max-pdfs limit
+  | "OVER_LIMIT" // found, but left alone because of the --max-pdfs limit
+  | "ROBOTS_BLOCKED"; // robots.txt does not allow the request, or could not be read
 
 export interface DocFailure {
   stage: FailureStage;
