@@ -6,10 +6,15 @@
   "description": "Draft WCAG 2.1 AA scanner: crawls a public site, runs axe-core, groups repeated failures, writes an HTML report.",
   "scripts": {
     "scan": "tsx src/cli.ts",
+    "serve": "tsx src/server.ts",
+    "worker": "tsx src/worker.ts",
+    "upload": "tsx src/upload.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1172.0",
+    "@aws-sdk/s3-request-presigner": "^3.1172.0",
     "@axe-core/playwright": "^4.10.0",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",

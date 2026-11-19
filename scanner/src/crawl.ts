@@ -27,7 +27,16 @@ export interface CrawlOptions {
   maxPdfs?: number;
   /** When set, write one full-page screenshot per scanned page into this directory. */
   evidenceDir?: string;
+  /** Stop the whole crawl after this long and return what was found so far. Unset means no limit. */
+  timeLimitMs?: number;
+  /** Stop early and return what was found so far, e.g. when a person presses Stop. */
+  signal?: AbortSignal;
+  /** Called after each page, so a caller can show progress. */
+  onProgress?: (p: { pages: number; pdfsFound: number }) => void;
 }
+
+/** Share of the time limit the page crawl may use when PDFs are also to be read. The rest is kept for the PDFs. */
+export const PAGE_SHARE_OF_TIME = 0.7;
 
 /** A short file name for a page screenshot. */
 export function screenshotName(index: number, url: string): string {
@@ -188,6 +197,25 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   let pdfsNotInspected = 0;
   const pending = () => queue.length + sitemapKey.length + sitemapRest.length;
 
+  const startedAt = Date.now();
+  const readsPdfs = opts.maxPdfs !== undefined && opts.maxPdfs > 0;
+  const limit = opts.timeLimitMs;
+  const pageDeadline = limit === undefined ? Infinity : startedAt + limit * (readsPdfs ? PAGE_SHARE_OF_TIME : 1);
+  const finalDeadline = limit === undefined ? Infinity : startedAt + limit;
+  let stoppedBy: "time" | "user" | undefined;
+  /** True when the crawl should stop now. Remembers the first reason. */
+  const stopReason = (deadline: number): boolean => {
+    if (opts.signal?.aborted) {
+      stoppedBy ??= "user";
+      return true;
+    }
+    if (Date.now() >= deadline) {
+      stoppedBy ??= "time";
+      return true;
+    }
+    return false;
+  };
+
   try {
     for (const seed of opts.seeds ?? []) {
       const link = classifyLink(seed, start.href, origin);
@@ -246,7 +274,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
       enqueueLive(url);
     };
 
-    while (pending() > 0 && pages.length < opts.maxPages) {
+    while (pending() > 0 && pages.length < opts.maxPages && !stopReason(pageDeadline)) {
       const fromQueue = queue.length > 0;
       const url = (queue.shift() ?? sitemapKey.shift() ?? sitemapRest.shift())!;
       // The shifted URL sat before the discovery point. Keep that point lined up.
@@ -295,6 +323,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
 
         const shot = opts.evidenceDir ? join(opts.evidenceDir, screenshotName(pages.length, page.url())) : undefined;
         pages.push(await scanPage(page, page.url(), pagePdfs, shot));
+        opts.onProgress?.({ pages: pages.length, pdfsFound: pdfs.size });
       } catch (err) {
         skipped.push({ url, reason: err instanceof Error ? err.message.split("\n")[0] : String(err) });
       }
@@ -306,6 +335,10 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
       const chosen = list.slice(0, opts.maxPdfs);
       pdfsNotInspected = list.length - chosen.length;
       for (const [i, url] of chosen.entries()) {
+        if (stopReason(finalDeadline)) {
+          pdfsNotInspected += chosen.length - i;
+          break;
+        }
         if (i > 0 && opts.delayMs > 0) await sleep(opts.delayMs);
         pdfResults.push(await inspectPdf(url, context.request, { timeoutMs: timeout }));
       }
@@ -325,6 +358,7 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
     pdfs: pdfResults,
     pdfsNotInspected,
     unscanned: pending(),
+    stoppedBy,
     evidenceDir: opts.evidenceDir,
     findings: groupFindings(pages),
   };

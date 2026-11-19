@@ -154,6 +154,8 @@ export interface ScanSummary {
   pdfsNotInspected: number;
   /** URLs still waiting when the page limit was reached. Absent on scans saved before this field existed. */
   unscanned?: number;
+  /** Set when the crawl ended early: the time limit ran out, or a person stopped it. */
+  stoppedBy?: "time" | "user";
   /** Directory of full-page screenshots, when the crawl was asked to save them. */
   evidenceDir?: string;
   /** Present only when a model reviewed the saved evidence. */
