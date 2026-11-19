@@ -1,4 +1,4 @@
-# hyphalayer
+# MyceliaCheck
 
 A draft WCAG 2.1 AA accessibility scanner for public websites, aimed at local-government-style sites.
 
@@ -59,7 +59,7 @@ Options:
 | `--population <n>` | Town population. Picks the ADA compliance date: 50,000 or more is April 26, 2027, under 50,000 is April 26, 2028. |
 | `--compliance-date <YYYY-MM-DD>` | Set the compliance date directly. Overrides `--population`. Default: 2027-04-26. |
 
-For AI review, copy `scanner/.env.example` to `scanner/.env` and set `OPENAI_API_KEY`. Without a key, the scan still runs on axe-core and the PDF checks.
+For AI review, copy `scanner/.env.example` to `scanner/.env` and set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Without a key, the scan still runs on axe-core and the PDF checks.
 
 ### PDF triage hints
 
@@ -89,14 +89,14 @@ These are hints, not legal conclusions. A file's modified date is not the date i
 
 ## Limitations
 
-- **Only scan sites you are allowed to scan.** The crawler obeys `robots.txt` (Allow, Disallow, wildcards and `Crawl-delay`) and identifies itself as `HyphalayerScanner`. Pages and PDFs it disallows are skipped and listed in the report. If `robots.txt` returns a server error or cannot be reached, the site is left alone. A missing `robots.txt` (404) allows everything. `--ignore-robots` turns this off, for sites you own or have permission to scan. Keep `--delay-ms` polite.
+- **Only scan sites you are allowed to scan.** The crawler obeys `robots.txt` (Allow, Disallow, wildcards and `Crawl-delay`) and identifies itself as `MyceliaCheckScanner`. Pages and PDFs it disallows are skipped and listed in the report. If `robots.txt` returns a server error or cannot be reached, the site is left alone. A missing `robots.txt` (404) allows everything. `--ignore-robots` turns this off, for sites you own or have permission to scan. Keep `--delay-ms` polite.
 - **Not a conformance verdict.** Automated checks catch only part of WCAG. The report is a draft to work from. Never describe a site as "compliant" because of it.
 - **Coverage is capped.** The crawl stops at `--max-pages`, and PDF analysis stops at `--max-pdfs`.
-- **AI review sends data to a third party.** With `OPENAI_API_KEY` set, trimmed page text, link and image names, and PDF text samples are sent to OpenAI. Use `--skip-review` or leave the key unset for content you cannot share. Review notes are suggestions, shown separately from axe findings.
+- **AI review sends data to a third party.** With `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` set, trimmed page text, link and image names, and PDF text samples are sent to that provider. Use `--skip-review` or leave the keys unset for content you cannot share. Review notes are suggestions, shown separately from axe findings.
 
 ## How information flows
 
-![hyphalayer workflow](scanner/workflow.png)
+![MyceliaCheck workflow](scanner/workflow.png)
 
 ### 1. End to end
 

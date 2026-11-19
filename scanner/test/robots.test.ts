@@ -28,7 +28,7 @@ test("wildcards, end anchors and query strings work in paths", () => {
 });
 
 test("a group naming this scanner beats the * group", () => {
-  const text = "User-agent: *\nDisallow: /\n\nUser-agent: hyphalayerscanner\nDisallow: /admin\n";
+  const text = "User-agent: *\nDisallow: /\n\nUser-agent: MyceliaCheckScanner\nDisallow: /admin\n";
   const r = parseRobots(text);
   assert.equal(r.allows("https://x.test/about"), true);
   assert.equal(r.allows("https://x.test/admin/users"), false);

@@ -1,10 +1,10 @@
 import type { APIRequestContext } from "playwright";
 
 /** Sent with every request, so a site owner can tell who is visiting and why. */
-export const USER_AGENT = "HyphalayerScanner/0.1 (+https://github.com/nourassili/hyphalayer)";
+export const USER_AGENT = "MyceliaCheckScanner/0.1 (+https://github.com/nourassili/MyceliaCheck)";
 
 /** The name robots.txt files address us by. */
-export const ROBOT_NAME = "HyphalayerScanner";
+export const ROBOT_NAME = "MyceliaCheckScanner";
 
 /** A site's crawl-delay is honored up to this long, so one odd value cannot stall a scan for hours. */
 const MAX_CRAWL_DELAY_MS = 30_000;

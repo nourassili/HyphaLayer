@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { DocumentAnalysis, DocumentRow, DocStatus } from "./contract.ts";
+import type { DocDecision, DocumentAnalysis, DocumentRow, DocStatus } from "./contract.ts";
+import { DOC_DECISIONS } from "./contract.ts";
 import type { FetchedPdf, FetchFailed } from "./pdf.ts";
 import { pdfAction, pdfNextStep } from "./pdfActions.ts";
 import type { Storage } from "./storage.ts";
@@ -41,6 +42,61 @@ export async function listRecords(storage: Storage): Promise<DocumentRecord[]> {
   const keys = await storage.list("docs/");
   const records = await Promise.all(keys.map((k) => readRecord(storage, k.slice("docs/".length, -".json".length))));
   return records.filter((r): r is DocumentRecord => r !== null);
+}
+
+export interface SetDecisionInput {
+  decision: DocDecision;
+  decisionNote?: string;
+  now?: () => Date;
+}
+
+/** Record a human decision. Clears decidedAt/note when returning to undecided. */
+export async function setDecision(
+  storage: Storage,
+  id: string,
+  input: SetDecisionInput,
+): Promise<DocumentRecord | null> {
+  if (!DOC_DECISIONS.includes(input.decision)) return null;
+  const record = await readRecord(storage, id);
+  if (!record) return null;
+  const now = (input.now ?? (() => new Date()))().toISOString();
+  const note = input.decisionNote?.trim() || undefined;
+  const next: DocumentRecord =
+    input.decision === "undecided"
+      ? { ...record, decision: "undecided", decidedAt: undefined, decisionNote: undefined, updatedAt: now }
+      : { ...record, decision: input.decision, decidedAt: now, decisionNote: note, updatedAt: now };
+  await writeRecord(storage, next);
+  return next;
+}
+
+/** Escape one CSV cell. */
+export function csvCell(value: string | number | undefined | null): string {
+  const s = value == null ? "" : String(value);
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** One CSV line per document for handoff lists. */
+export function documentsToCsv(records: DocumentRecord[]): string {
+  const header = ["url", "decision", "decisionNote", "suggestedAction", "nextStep", "hint", "use", "useReason", "status", "modelSuggestion", "modelNote"];
+  const lines = [header.join(",")];
+  for (const r of records) {
+    lines.push(
+      [
+        csvCell(r.url),
+        csvCell(r.decision ?? "undecided"),
+        csvCell(r.decisionNote),
+        csvCell(r.action),
+        csvCell(r.nextStep),
+        csvCell(r.hint),
+        csvCell(r.use),
+        csvCell(r.useReason),
+        csvCell(r.status),
+        csvCell(r.suggestion?.decision),
+        csvCell(r.suggestion?.text),
+      ].join(","),
+    );
+  }
+  return lines.join("\n") + "\n";
 }
 
 export interface BatchItem {
@@ -112,6 +168,9 @@ export async function uploadBatch(
         lastModified: fetched.lastModified,
         action: pdfAction(actionInput),
         nextStep: pdfNextStep(actionInput),
+        decision: existing?.decision,
+        decidedAt: existing?.decidedAt,
+        decisionNote: existing?.decisionNote,
       });
       return { id, url: item.url, outcome: "fetch_failed", status: "fetch_failed", message: fetched.failure.message };
     }
@@ -127,6 +186,9 @@ export async function uploadBatch(
       sha256,
       bytes: fetched.bytes.length,
       lastModified: fetched.lastModified,
+      decision: existing?.decision,
+      decidedAt: existing?.decidedAt,
+      decisionNote: existing?.decisionNote,
     });
     // The marker goes last: the worker never sees a record whose file is not yet stored.
     await storage.put(queueKey(id), new Uint8Array());

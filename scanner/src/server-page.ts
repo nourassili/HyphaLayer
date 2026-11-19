@@ -11,7 +11,7 @@ export const PAGE_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hyphalayer scanner</title>
+<title>MyceliaCheck scanner</title>
 <style>
   :root {
     --ground: #e9eeea;
@@ -158,9 +158,10 @@ export const PAGE_HTML = `<!doctype html>
 <body>
 <div class="page">
   <header class="brand">
-    <h1>Hyphalayer</h1>
+    <h1>MyceliaCheck</h1>
     <p>Accessibility scanner for public websites and their PDFs</p>
   </header>
+  <p class="note warn">Draft. This is not a conformance claim. A suggestion from the model is not a decision until you approve it.</p>
 
   <section id="gate" class="panel" aria-labelledby="gate-h" style="border-top: 1px solid var(--line)">
     <h2 id="gate-h">Enter the access code</h2>
@@ -186,6 +187,11 @@ export const PAGE_HTML = `<!doctype html>
 
       <form id="start" class="form">
         <div class="field"><label for="url">Website address</label><input id="url" type="url" placeholder="https://www.example.gov" required></div>
+        <div class="field">
+          <label for="population">Town population, optional</label>
+          <input id="population" type="number" min="0" inputmode="numeric" placeholder="25000">
+          <small>50,000 or more uses April 26, 2027. Under 50,000 uses April 26, 2028. Leave this blank to use April 26, 2027.</small>
+        </div>
         <fieldset class="limits">
           <legend class="sr-only" style="position:absolute;left:-9999px">Limits</legend>
           <fieldset class="limit field">
@@ -240,12 +246,24 @@ export const PAGE_HTML = `<!doctype html>
 
     <!-- 3. Analyze -->
     <section class="panel" role="tabpanel" id="panel-analyze" aria-labelledby="tab-analyze" hidden>
-      <h2>Analyze stored PDFs</h2>
-      <p class="intro">A background <b>worker</b> sorts each stored PDF into what to do next: <b>likely fix</b>, <b>review for archive</b>, or <b>needs a human</b>. That cut uses structure (tagged, text, title) and whether the file looks still in use. Hints only — a person still decides. This list updates while files are waiting.</p>
+      <h2>Decide on stored PDFs</h2>
+      <p class="intro">Work through each file and record a decision: <b>fix</b>, <b>archive</b>, <b>keep</b>, or <b>replace with a web page</b>. Ask for a suggestion when you want a model to read the stored text. Approve it, or pick a different decision. Nothing is decided until you do.</p>
       <div id="worker-note"></div>
+      <p id="msg-analyze" role="status"></p>
       <div id="summary"></div>
+      <div id="decision-glance"></div>
       <div id="action-glance"></div>
       <div class="toolbar">
+        <div class="field"><label for="decision-filter">Decision</label>
+          <select id="decision-filter">
+            <option value="undecided" selected>Undecided (queue)</option>
+            <option value="">All decisions</option>
+            <option value="fix">Fix</option>
+            <option value="archive">Archive</option>
+            <option value="keep">Keep</option>
+            <option value="replace">Replace with web page</option>
+          </select>
+        </div>
         <div class="field"><label for="filter">Status</label>
           <select id="filter">
             <option value="">All statuses</option>
@@ -256,13 +274,20 @@ export const PAGE_HTML = `<!doctype html>
             <option value="fetch_failed">Could not be downloaded</option>
           </select>
         </div>
-        <div class="field"><label for="action-filter">Action</label>
+        <div class="field"><label for="action-filter">Suggested</label>
           <select id="action-filter">
-            <option value="">All actions</option>
+            <option value="">All suggestions</option>
             <option value="fix">Likely fix</option>
             <option value="archive-review">Review for archive</option>
             <option value="human">Needs a human</option>
           </select>
+        </div>
+        <div class="field">
+          <label class="check" for="site-only"><input id="site-only" type="checkbox" checked> Only this site's PDFs</label>
+        </div>
+        <div class="row" style="align-self:end">
+          <button type="button" class="quiet" id="suggest-all">Suggest for undecided</button>
+          <a class="button quiet" id="export-csv" href="/api/documents/export.csv?decision=undecided">Download CSV</a>
         </div>
       </div>
       <div id="docs"></div>
@@ -289,16 +314,25 @@ const HINT = {
 const ACTION = {
   fix: ["Likely fix", "fix"], "archive-review": ["Review for archive", "archive"], human: ["Needs a human", "human"],
 };
+const DECISION = {
+  fix: ["Fix", "fix"], archive: ["Archive", "archive"], keep: ["Keep", "ok"], replace: ["Replace", "wait"], undecided: ["Undecided", "wait"],
+};
 const tag = (status) => { const s = STATUS[status] || [status, "wait"]; return "<span class='tag " + s[1] + "'>" + esc(s[0]) + "</span>"; };
 const actionTag = (action) => { const a = ACTION[action]; return a ? "<span class='tag " + a[1] + "'>" + esc(a[0]) + "</span>" : ""; };
+const decisionTag = (d) => { const x = DECISION[d || "undecided"]; return "<span class='tag " + x[1] + "'>" + esc(x[0]) + "</span>"; };
 const fileName = (u) => { try { const p = new URL(u).pathname.split("/").filter(Boolean).pop(); return decodeURIComponent(p || u); } catch { return u; } };
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
 const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 
-async function api(path, body) {
+async function api(path, body, method) {
   try {
-    const res = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
-    return await res.json();
+    const opts = body != null || method
+      ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: body != null ? JSON.stringify(body) : undefined }
+      : {};
+    const res = await fetch(path, opts);
+    const type = res.headers.get("content-type") || "";
+    if (type.includes("application/json")) return await res.json();
+    return { ok: res.ok, error: res.ok ? undefined : { code: "BAD_RESPONSE", message: "Unexpected response from the server." } };
   } catch {
     return { ok: false, error: { code: "NETWORK", message: "Could not reach the server. Check that it is still running." } };
   }
@@ -376,7 +410,7 @@ function setRunning(on) {
   clearInterval(tick);
 }
 
-function renderCrawl(r) {
+function renderCrawl(r, shareToken) {
   const imp = r.findingsByImpact;
   crawlPdfs = r.pdfs.map((p) => ({ url: p.url, linkedFrom: p.linkedFrom || [] }));
   $("fill").hidden = crawlPdfs.length === 0;
@@ -388,8 +422,13 @@ function renderCrawl(r) {
   if (r.pdfsNotInspected) notices.push(["warn", plural(r.pdfsNotInspected, "PDF") + " found but not read. You can still store all " + r.pdfsFound + " in the next tab."]);
 
   const a = r.pdfActions || { fix: 0, "archive-review": 0, human: 0 };
+  const report = shareToken
+    ? "<p class='note'>Saved. Share this dated report: <a href='/r/" + esc(shareToken) + "'>" + esc(location.origin + "/r/" + shareToken) + "</a>. It includes each PDF decision and the date it was recorded. A model suggestion stays a suggestion until you approve it.</p>"
+    : "<p class='note warn'>This crawl is only kept until the server restarts.</p>";
   $("out").innerHTML =
     "<div class='block'><h3>Results for " + esc(r.startUrl) + "</h3>" +
+    report +
+    (r.complianceDate ? "<p class='sub'>Archive hints use " + esc(r.complianceDate) + ".</p>" : "") +
     notices.map((n) => "<p class='note " + n[0] + "'>" + esc(n[1]) + "</p>").join("") +
     glance([
       [r.pagesScanned, "pages checked" + (r.pagesSkipped.length ? ", " + r.pagesSkipped.length + " skipped" : "")],
@@ -437,7 +476,8 @@ async function poll(id) {
   if (scan.status === "failed") { note("crawl", "The crawl failed: " + scan.error, "bad"); tabState("crawl", "problem", "Failed"); return; }
   note("crawl", "");
   tabState("crawl", "done", plural(scan.result.pagesScanned, "page") + ", " + plural(scan.result.pdfsFound, "PDF"));
-  renderCrawl(scan.result);
+  if (scan.shareToken) $("site-only").checked = true;
+  renderCrawl(scan.result, scan.shareToken);
 }
 
 $("pages-all").addEventListener("change", () => { $("pages").disabled = $("pages-all").checked; });
@@ -446,12 +486,14 @@ $("pdfs-all").addEventListener("change", () => { $("pdfs").disabled = $("pdfs-al
 $("start").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("out").innerHTML = ""; note("crawl", ""); $("go").disabled = true;
-  const res = await api("/api/scans", {
+  const body = {
     url: $("url").value,
     maxPages: $("pages-all").checked ? null : Number($("pages").value),
     maxPdfs: $("pdfs-all").checked ? null : Number($("pdfs").value),
     timeLimitMinutes: Number($("minutes").value),
-  });
+  };
+  if ($("population").value.trim()) body.population = Number($("population").value);
+  const res = await api("/api/scans", body);
   if (!res.ok) { note("crawl", res.error.message, "bad"); $("go").disabled = false; if (res.error.code === "UNAUTHORIZED") show(false); return; }
   tabState("crawl", "active", "Starting");
   poll(res.data.id);
@@ -501,46 +543,109 @@ async function refreshCounts() {
     return null;
   }
   const c = sum.data.counts, waiting = c.fetched + c.analyzing;
+  const left = sum.data.undecided ?? sum.data.total;
   tabState("store", "idle", sum.data.total ? plural(sum.data.total, "PDF") + " stored" : "Nothing stored");
-  tabState("analyze", waiting ? "active" : c.analysis_failed ? "problem" : "idle",
-    sum.data.total === 0 ? "Nothing to analyze" : c.analyzed + " analyzed" + (waiting ? ", " + waiting + " waiting" : "") + (c.analysis_failed ? ", " + c.analysis_failed + " failed" : ""));
+  tabState("analyze", left ? "active" : waiting ? "active" : c.analysis_failed ? "problem" : "idle",
+    sum.data.total === 0 ? "Nothing to decide" : plural(left, "undecided"));
   return sum.data;
+}
+
+function exportHref() {
+  const q = new URLSearchParams();
+  const decision = $("decision-filter").value;
+  const action = $("action-filter").value;
+  if (decision) q.set("decision", decision);
+  if (action) q.set("action", action);
+  if ($("site-only").checked) q.set("site", "current");
+  const s = q.toString();
+  return "/api/documents/export.csv" + (s ? "?" + s : "");
+}
+
+function suggestionCell(d) {
+  if (d.suggestion) {
+    const label = (DECISION[d.suggestion.decision] || [d.suggestion.decision])[0];
+    return "<span class='name'>" + esc(label) + "</span><span class='sub-line'>" + esc(d.suggestion.text) + "</span>" +
+      "<button type='button' class='quiet' data-approve='" + esc(d.id) + "' data-decision='" + esc(d.suggestion.decision) + "' data-text='" + esc(d.suggestion.text) + "'>Approve</button>";
+  }
+  if (d.status === "analyzed" || d.status === "analysis_failed") {
+    return "<button type='button' class='quiet' data-suggest='" + esc(d.id) + "'>Suggest</button>" +
+      (d.suggestionError ? "<span class='sub-line'>" + esc(d.suggestionError) + "</span>" : "");
+  }
+  return "<span class='sub-line'>After analysis</span>";
+}
+
+function decideButtons(id) {
+  return ["fix", "archive", "keep", "replace"].map((d) =>
+    "<button type='button' class='quiet' data-decide='" + d + "' data-id='" + esc(id) + "'>" + DECISION[d][0] + "</button>",
+  ).join("");
+}
+
+async function saveDecision(id, decision, text) {
+  const body = { decision };
+  if (text != null) body.decisionNote = text;
+  const res = await api("/api/documents/" + id, body, "PATCH");
+  if (!res.ok) { note("analyze", res.error.message, "bad"); return false; }
+  note("analyze", "");
+  await loadDocs();
+  return true;
 }
 
 async function loadDocs() {
   clearTimeout(docsTimer);
   const status = $("filter").value;
   const action = $("action-filter").value;
-  const [list, sum] = await Promise.all([
-    api("/api/documents?page=" + docsPage + "&pageSize=" + PER_PAGE + (status ? "&status=" + status : "") + (action ? "&action=" + encodeURIComponent(action) : "")),
+  const decision = $("decision-filter").value;
+  $("export-csv").href = exportHref();
+  const [list, rawSum] = await Promise.all([
+    api("/api/documents?page=" + docsPage + "&pageSize=" + PER_PAGE + (status ? "&status=" + status : "") + (action ? "&action=" + encodeURIComponent(action) : "") + (decision ? "&decision=" + encodeURIComponent(decision) : "") + ($("site-only").checked ? "&site=current" : "")),
     refreshCounts(),
   ]);
   if (!list.ok) {
-    $("summary").innerHTML = ""; $("action-glance").innerHTML = ""; $("worker-note").innerHTML = "";
+    $("summary").innerHTML = ""; $("decision-glance").innerHTML = ""; $("action-glance").innerHTML = ""; $("worker-note").innerHTML = "";
     $("docs").innerHTML = "<p class='empty'>" + esc(list.error.message) + "</p>";
     if (list.error.code === "UNAUTHORIZED") show(false);
     return;
   }
+  let sum = rawSum;
+  if ($("site-only").checked) {
+    const again = await api("/api/documents/summary?site=current");
+    if (again.ok) sum = again.data;
+  }
+  if (!sum) {
+    $("docs").innerHTML = "<p class='empty'>Could not load the PDF list.</p>";
+    return;
+  }
   const c = sum.counts, waiting = c.fetched + c.analyzing;
+  const bd = sum.byDecision || { fix: 0, archive: 0, keep: 0, replace: 0, undecided: sum.total };
   const ba = sum.byAction || { fix: 0, "archive-review": 0, human: 0 };
   $("worker-note").innerHTML = waiting
     ? "<p class='note warn'>" + plural(waiting, "file") + " waiting. If this number does not go down, the worker is not running. Start it in a terminal with <code>npm run worker</code>.</p>" : "";
-  $("summary").innerHTML = sum.total
-    ? glance([[sum.total, "documents stored"], [c.analyzed, "analyzed"], [waiting, "waiting"], [c.fetch_failed + c.analysis_failed, "failed"], [sum.archiveCandidates || 0, "possible archive candidates"]])
+  $("summary").innerHTML = "";
+  $("decision-glance").innerHTML = sum.total
+    ? "<div class='block'><h3>Decisions</h3><p class='sub'>" + plural(bd.undecided, "file") + " still need a decision.</p>" +
+      glance([[bd.undecided, "undecided"], [bd.fix, "fix"], [bd.archive, "archive"], [bd.keep, "keep"], [bd.replace, "replace"]]) + "</div>"
     : "";
   $("action-glance").innerHTML = c.analyzed
-    ? "<div class='block'><h3>What to do next</h3><p class='sub'>Hints from structure and whether each file looks still in use.</p>" +
+    ? "<div class='block'><h3>Suggested buckets</h3><p class='sub'>Hints only. Your decision above is what counts.</p>" +
       glance([[ba.fix, "likely fix"], [ba["archive-review"], "review for archive"], [ba.human, "need a human"]]) + "</div>"
     : "";
 
   if (!list.data.length) {
-    $("docs").innerHTML = "<p class='empty'>" + (status || action ? "No documents match this filter." : "Nothing stored yet. Add PDFs in the Store PDFs tab and they will appear here.") + "</p>";
+    const empty = !sum.total
+      ? ($("site-only").checked
+        ? "No PDFs from the saved site are stored yet. On Crawl, store the PDFs the crawl found, then decide on each one here."
+        : "Nothing stored yet. Add PDFs in the Store PDFs tab and they will appear here.")
+      : decision === "undecided" && !status && !action
+        ? "Nothing left to decide."
+        : "No documents match this filter.";
+    $("docs").innerHTML = "<p class='empty'>" + empty + "</p>";
   } else {
     const m = list.meta, last = Math.max(1, Math.ceil(m.total / m.pageSize)), from = (m.page - 1) * m.pageSize;
-    $("docs").innerHTML = "<div class='block'>" + tableHtml(["File", "Status", "Action", "Next step"], list.data.map((d) => [
+    $("docs").innerHTML = "<div class='block'>" + tableHtml(["File", "Decision", "Suggested", "Model", "Next step"], list.data.map((d) => [
       "<button type='button' class='link' data-id='" + esc(d.id) + "'>" + esc(fileName(d.url)) + "</button><span class='sub-line'>" + esc(hostOf(d.url)) + "</span>",
-      tag(d.status),
-      d.action ? actionTag(d.action) : "",
+      decisionTag(d.decision) + "<span class='sub-line'>" + decideButtons(d.id) + "</span>",
+      d.action ? actionTag(d.action) : tag(d.status),
+      suggestionCell(d),
       esc(d.nextStep || (d.hint ? HINT[d.hint] : d.failure ? d.failure.message : "")),
     ])) + (last > 1 ? pageButtons(m.page, last).replace("PAGER_COUNT", "Showing " + (from + 1) + " to " + (from + list.data.length) + " of " + m.total) : "") + "</div>";
     $("docs").querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => { docsPage = Number(b.dataset.go); loadDocs(); }));
@@ -554,9 +659,15 @@ async function openDoc(id) {
   const d = res.data, a = d.analysis, s = a && a.structure;
   const row = (k, v) => "<dt>" + k + "</dt><dd>" + v + "</dd>";
   $("detail-body").innerHTML =
-    "<h2 id='detail-h'>" + esc(fileName(d.url)) + "</h2><p>" + tag(d.status) + (d.action ? " " + actionTag(d.action) : "") + "</p>" +
+    "<h2 id='detail-h'>" + esc(fileName(d.url)) + "</h2><p>" + decisionTag(d.decision) + " " + tag(d.status) + (d.action ? " " + actionTag(d.action) : "") + "</p>" +
+    (d.nextStep ? "<p class='note'>" + esc(d.nextStep) + "</p>" : "") +
+    (d.suggestion
+      ? "<p class='note'>Model suggestion, not a decision: <b>" + esc((DECISION[d.suggestion.decision] || [d.suggestion.decision])[0]) + "</b>. " + esc(d.suggestion.text) + "</p><div class='row'><button type='button' id='approve-suggestion'>Approve suggestion</button></div>"
+      : (d.status === "analyzed" || d.status === "analysis_failed" ? "<div class='row'><button type='button' class='quiet' id='ask-suggestion'>Suggest a decision</button></div>" : "")) +
+    "<div class='field'><label for='decision-note'>Note (optional)</label><input id='decision-note' type='text' maxlength='500' value='" + esc(d.decisionNote || "") + "'></div>" +
+    "<div class='row' id='decide-row'>" + decideButtons(d.id) +
+      "<button type='button' class='quiet' data-decide='undecided' data-id='" + esc(d.id) + "'>Clear</button></div>" +
     "<dl>" + row("Address", esc(d.url)) +
-    (d.nextStep ? row("Next step", esc(d.nextStep)) : "") +
     (d.hint ? row("Finding", esc(HINT[d.hint])) : "") +
     (d.useReason ? row("Use hint", esc(d.useReason)) : "") +
     (d.pages != null ? row("Pages", d.pages) : "") +
@@ -570,11 +681,52 @@ async function openDoc(id) {
     (a && a.textSample ? "<h3>Start of the text</h3><div class='sample'>" + esc(a.textSample) + "</div>" : "") +
     "<div class='row'>" + (d.fileUrl ? "<a class='button quiet' href='" + esc(d.fileUrl) + "' target='_blank' rel='noopener'>Open the stored file</a>" : "") + "<button type='button' id='close'>Close</button></div>";
   $("close").onclick = () => $("detail").close();
+  const approve = $("approve-suggestion");
+  if (approve) approve.onclick = async () => {
+    const ok = await saveDecision(d.id, d.suggestion.decision, $("decision-note").value || d.suggestion.text);
+    if (ok) $("detail").close();
+  };
+  const ask = $("ask-suggestion");
+  if (ask) ask.onclick = async () => { $("detail").close(); await askSuggestion(d.id); };
+  $("decide-row").querySelectorAll("[data-decide]").forEach((b) => b.addEventListener("click", async () => {
+    const ok = await saveDecision(b.dataset.id, b.dataset.decide, $("decision-note").value);
+    if (ok) $("detail").close();
+  }));
   $("detail").showModal();
 }
-$("docs").addEventListener("click", (e) => { const b = e.target.closest("button.link"); if (b) openDoc(b.dataset.id); });
+async function askSuggestion(id) {
+  note("analyze", "Reading the file and drafting a suggestion.");
+  const res = await api("/api/documents/" + id + "/suggest", {});
+  if (!res.ok) { note("analyze", res.error.message, "bad"); return; }
+  note("analyze", "Suggestion ready. It is not a decision until you approve it.");
+  await loadDocs();
+}
+
+$("suggest-all").addEventListener("click", async () => {
+  $("suggest-all").disabled = true;
+  note("analyze", "Drafting suggestions for undecided files. Each one waits for your approval.");
+  const res = await api("/api/documents/suggest" + ($("site-only").checked ? "?site=current" : ""), {});
+  $("suggest-all").disabled = false;
+  if (!res.ok) { note("analyze", res.error.message, "bad"); return; }
+  const n = res.data.suggested, f = res.data.failed;
+  note("analyze", n + " suggestion" + (n === 1 ? "" : "s") + " ready" + (f ? ", " + f + " failed" : "") + ". Nothing is decided until you approve.");
+  await loadDocs();
+});
+
+$("docs").addEventListener("click", async (e) => {
+  const approve = e.target.closest("[data-approve]");
+  if (approve) { await saveDecision(approve.dataset.id, approve.dataset.decision, approve.dataset.text); return; }
+  const suggest = e.target.closest("[data-suggest]");
+  if (suggest) { await askSuggestion(suggest.dataset.suggest); return; }
+  const decide = e.target.closest("[data-decide]");
+  if (decide) { await saveDecision(decide.dataset.id, decide.dataset.decide); return; }
+  const b = e.target.closest("button.link");
+  if (b) openDoc(b.dataset.id);
+});
 $("filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
 $("action-filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
+$("decision-filter").addEventListener("change", () => { docsPage = 1; loadDocs(); });
+$("site-only").addEventListener("change", () => { docsPage = 1; loadDocs(); });
 
 /* ---------- Sign in and start up ---------- */
 $("login").addEventListener("submit", async (e) => {
@@ -592,6 +744,7 @@ async function show(signedIn) {
   refreshCounts();
   // Pick up a crawl that is running or finished, so a reload does not lose it.
   const latest = await api("/api/scans/latest");
+  $("site-only").checked = !!(latest.ok && latest.data && latest.data.status === "done");
   if (latest.ok && latest.data) poll(latest.data.id);
 }
 

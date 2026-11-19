@@ -2,20 +2,25 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { fail, groupFailures, ok } from "./contract.ts";
-import type { ApiResponse, DocumentSummary, FailureGroup } from "./contract.ts";
+import { DOC_DECISIONS, decisionOf, fail, groupFailures, ok } from "./contract.ts";
+import type { ApiResponse, DocDecision, DocumentSummary, FailureGroup, ModelSuggestion } from "./contract.ts";
 import { crawl } from "./crawl.ts";
-import { MAX_BATCH, listRecords, readRecord, uploadBatch } from "./documents.ts";
+import { MAX_BATCH, documentsToCsv, listRecords, readRecord, setDecision, uploadBatch, writeRecord } from "./documents.ts";
 import type { DocumentRecord, FetchOne } from "./documents.ts";
 import { fetchPdf } from "./pdf.ts";
 import { pdfAction, pdfNextStep } from "./pdfActions.ts";
 import type { PdfAction } from "./pdfActions.ts";
-import { storageFromEnv } from "./storage.ts";
+import { renderReport } from "./report.ts";
+import type { ReportDecision } from "./report.ts";
+import { loadEnvFile, suggestFromDocument, suggestInputFrom } from "./review.ts";
+import type { FreshSuggestion } from "./review.ts";
+import { readLatestSite, saveSite, siteByShare } from "./sites.ts";
+import { storageForApp } from "./storage.ts";
 import type { Storage } from "./storage.ts";
 import { request as playwrightRequest } from "playwright";
 import type { DocStatus, DocumentDetail, DocumentRow } from "./contract.ts";
 import { PAGE_HTML } from "./server-page.ts";
-import { loadEnvFile } from "./review.ts";
+import { complianceDateFor, DEFAULT_COMPLIANCE_DATE } from "./triage.ts";
 import type { Impact, PdfHint, PdfUse, ScanSummary } from "./types.ts";
 
 const COOKIE = "hl_session";
@@ -52,6 +57,7 @@ export interface ScanBrief {
   unscanned: number;
   /** Action buckets for analyzed PDFs in this crawl. */
   pdfActions?: Record<PdfAction, number>;
+  complianceDate?: string;
 }
 
 export function briefOf(s: ScanSummary): ScanBrief {
@@ -88,12 +94,13 @@ export function briefOf(s: ScanSummary): ScanBrief {
     stoppedBy: s.stoppedBy,
     unscanned: s.unscanned ?? 0,
     pdfActions,
+    complianceDate: s.complianceDate,
   };
 }
 
 export type ScanState =
   | { id: string; status: "running"; startUrl: string; startedAt: string; timeLimitMinutes: number; progress: { pages: number; pdfsFound: number } }
-  | { id: string; status: "done"; startUrl: string; result: ScanBrief }
+  | { id: string; status: "done"; startUrl: string; result: ScanBrief; shareToken?: string }
   | { id: string; status: "failed"; startUrl: string; error: string };
 
 export interface AppOptions {
@@ -107,6 +114,12 @@ export interface AppOptions {
   storageProblem?: string;
   /** Opens a downloader for one batch. Replaced in tests; the default uses Playwright's HTTP client. */
   openFetcher?: () => Promise<{ fetchOne: FetchOne; close: () => Promise<void> }>;
+  /**
+   * Asks a model for one PDF suggestion. Replaced in tests.
+   * The default calls the model when ANTHROPIC_API_KEY or OPENAI_API_KEY is set, and returns undefined when neither is.
+   * A suggestion is never written into the person's decision.
+   */
+  suggestDecision?: (record: DocumentRecord) => Promise<FreshSuggestion | undefined>;
 }
 
 const DOC_STATUSES: DocStatus[] = ["discovered", "fetched", "fetch_failed", "skipped", "analyzing", "analyzed", "analysis_failed"];
@@ -132,7 +145,16 @@ function rowOf(r: DocumentRecord): DocumentRow {
     useReason: r.useReason,
     action: r.action,
     nextStep: r.nextStep,
+    decision: decisionOf(r),
+    decidedAt: r.decidedAt,
+    decisionNote: r.decisionNote,
+    suggestion: r.suggestion,
+    suggestionError: r.suggestionError,
   };
+}
+
+function emptyByDecision(): Record<DocDecision, number> {
+  return { fix: 0, archive: 0, keep: 0, replace: 0, undecided: 0 };
 }
 
 function sameText(a: string, b: string): boolean {
@@ -185,13 +207,106 @@ function positiveInt(value: unknown, fallback: number, cap: number): number {
   return Number.isInteger(n) && n >= 1 ? Math.min(n, cap) : fallback;
 }
 
+function sendHtml(res: ServerResponse, status: number, body: string) {
+  res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(body);
+}
+
+/** A suggestion call that failed in a way the UI can show. */
+class SuggestionError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const SUGGEST_BATCH = 8;
+
 export function createApp(opts: AppOptions) {
   const sessions = new Set<string>();
   const scans = new Map<string, ScanState>();
   const stops = new Map<string, AbortController>();
   let latestId: string | undefined;
   const runScan = opts.runScan ?? crawl;
+  const suggestFn = opts.suggestDecision ?? ((record: DocumentRecord) => suggestFromDocument(suggestInputFrom(record)));
   let running = false;
+
+  function remember(site: { id: string; startUrl: string; summary: ScanSummary; shareToken: string }) {
+    scans.set(site.id, { id: site.id, status: "done", startUrl: site.startUrl, result: briefOf(site.summary), shareToken: site.shareToken });
+    latestId = site.id;
+  }
+
+  // Load the saved site before serving it, and never let that overwrite a crawl started in this process.
+  const restored = opts.storage
+    ? readLatestSite(opts.storage)
+        .then((site) => {
+          if (site && latestId === undefined) remember(site);
+        })
+        .catch((err) => {
+          console.error("Could not restore the saved site:", err instanceof Error ? err.message : err);
+        })
+    : Promise.resolve();
+
+  async function detailOf(record: DocumentRecord): Promise<DocumentDetail> {
+    const detail: DocumentDetail = { ...rowOf(record), analysis: record.analysis };
+    if (record.sha256 && opts.storage) detail.fileUrl = await opts.storage.signedUrl(`pdfs/${record.sha256}.pdf`, FILE_LINK_SECONDS);
+    return detail;
+  }
+
+  async function limitToSite(records: DocumentRecord[], siteParam: string | null): Promise<DocumentRecord[]> {
+    if (siteParam !== "current" || !opts.storage) return records;
+    const site = await readLatestSite(opts.storage);
+    const allow = new Set(site?.summary.pdfLinks ?? []);
+    return records.filter((r) => allow.has(r.url));
+  }
+
+  async function applySuggestion(storage: Storage, record: DocumentRecord): Promise<DocumentRecord> {
+    if (record.status !== "analyzed" && record.status !== "analysis_failed") {
+      throw new SuggestionError("NOT_ANALYZED", "This file has not been analyzed yet. Wait for the worker, then ask for a suggestion.");
+    }
+    let suggestion: FreshSuggestion | undefined;
+    try {
+      suggestion = await suggestFn(record);
+    } catch (err) {
+      const message = err instanceof Error ? err.message.split("\n")[0] : "The model request failed.";
+      await writeRecord(storage, { ...record, suggestionError: message, updatedAt: new Date().toISOString() });
+      throw new SuggestionError("SUGGESTION_FAILED", message);
+    }
+    if (!suggestion) {
+      throw new SuggestionError("NO_MODEL", "No model is configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY and try again. You can still record a decision yourself.");
+    }
+    const now = new Date().toISOString();
+    const saved: DocumentRecord = {
+      ...record,
+      suggestion: { ...suggestion, suggestedAt: now },
+      suggestionError: undefined,
+      updatedAt: now,
+    };
+    await writeRecord(storage, saved);
+    return saved;
+  }
+
+  async function sharedReport(storage: Storage, token: string): Promise<string | null> {
+    const site = await siteByShare(storage, token);
+    if (!site) return null;
+    const records = await listRecords(storage);
+    const byUrl = new Map(records.map((r) => [r.url, r]));
+    const urls = [...new Set([...site.summary.pdfLinks, ...site.summary.pdfs.map((p) => p.url)])];
+    const decisions: ReportDecision[] = urls.map((pdfUrl) => {
+      const record = byUrl.get(pdfUrl);
+      const suggestion: ModelSuggestion | undefined = record?.suggestion;
+      return {
+        url: pdfUrl,
+        decision: record ? decisionOf(record) : "undecided",
+        decidedAt: record?.decidedAt,
+        decisionNote: record?.decisionNote,
+        suggestion: suggestion ? { decision: suggestion.decision, text: suggestion.text, model: suggestion.model } : undefined,
+      };
+    });
+    return renderReport(site.summary, { decisions, preparedAt: new Date().toISOString() });
+  }
 
   const authed = (req: IncomingMessage) => {
     const token = cookieOf(req, COOKIE);
@@ -221,13 +336,28 @@ export function createApp(opts: AppOptions) {
         });
       }
 
+      const share = /^\/r\/([a-f0-9]{32})$/.exec(path);
+      if (req.method === "GET" && share) {
+        if (!opts.storage) {
+          sendHtml(res, 503, "<!doctype html><title>Report</title><p>This report cannot be opened because storage is not set up.</p>");
+          return;
+        }
+        const html = await sharedReport(opts.storage, share[1]);
+        if (!html) {
+          sendHtml(res, 404, "<!doctype html><title>Report</title><p>This report link is not valid.</p>");
+          return;
+        }
+        sendHtml(res, 200, html);
+        return;
+      }
+
       if (!path.startsWith("/api/")) return send(res, 404, fail("NOT_FOUND", "No such page."));
       if (!authed(req)) return send(res, 401, fail("UNAUTHORIZED", "Enter the access code first."));
 
       if (req.method === "GET" && path === "/api/session") return send(res, 200, ok({ signedIn: true }));
 
       if (req.method === "POST" && path === "/api/scans") {
-        const body = (await readJson(req)) as { url?: unknown; maxPages?: unknown; maxPdfs?: unknown; timeLimitMinutes?: unknown };
+        const body = (await readJson(req)) as { url?: unknown; maxPages?: unknown; maxPdfs?: unknown; timeLimitMinutes?: unknown; population?: unknown };
         let start: URL;
         try {
           start = new URL(String(body.url ?? ""));
@@ -236,6 +366,15 @@ export function createApp(opts: AppOptions) {
           return send(res, 400, fail("INVALID_URL", "Enter a full web address starting with http:// or https://."));
         }
         if (running) return send(res, 409, fail("SCAN_RUNNING", "A scan is already running. Wait for it to finish or stop it."));
+
+        let complianceDate = DEFAULT_COMPLIANCE_DATE;
+        if (body.population !== undefined && body.population !== null && body.population !== "") {
+          const population = typeof body.population === "number" ? body.population : Number(body.population);
+          if (!Number.isInteger(population) || population < 0) {
+            return send(res, 400, fail("INVALID_POPULATION", "Population must be a whole number, or left blank."));
+          }
+          complianceDate = complianceDateFor(population);
+        }
 
         // Pages and PDFs may be unlimited (null). The time limit is always set, so a crawl cannot run forever.
         const minutes = Math.min(parseLimit(body.timeLimitMinutes, DEFAULT_MINUTES, 1), MAX_MINUTES);
@@ -260,11 +399,23 @@ export function createApp(opts: AppOptions) {
           delayMs: 500,
           timeLimitMs: minutes * 60_000,
           signal: controller.signal,
+          complianceDate,
           onProgress: (progress) => {
             if (running0.status === "running") running0.progress = progress;
           },
         })
-          .then((summary) => scans.set(id, { id, status: "done", startUrl: start.href, result: briefOf(summary) }))
+          .then(async (summary) => {
+            let shareToken: string | undefined;
+            if (opts.storage) {
+              try {
+                const saved = await saveSite(opts.storage, { id, startUrl: start.href, startedAt: running0.status === "running" ? running0.startedAt : new Date().toISOString(), summary });
+                shareToken = saved.shareToken;
+              } catch (err) {
+                console.error("Could not save the site:", err instanceof Error ? err.message : err);
+              }
+            }
+            scans.set(id, { id, status: "done", startUrl: start.href, result: briefOf(summary), shareToken });
+          })
           .catch((err) =>
             scans.set(id, {
               id,
@@ -334,6 +485,37 @@ export function createApp(opts: AppOptions) {
           }
         }
 
+        if (req.method === "GET" && path === "/api/documents/export.csv") {
+          const decisionFilter = url.searchParams.get("decision");
+          if (decisionFilter && !DOC_DECISIONS.includes(decisionFilter as DocDecision)) {
+            return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+          }
+          const actionFilter = url.searchParams.get("action");
+          const ACTIONS: PdfAction[] = ["fix", "archive-review", "human"];
+          if (actionFilter && !ACTIONS.includes(actionFilter as PdfAction)) {
+            return send(res, 400, fail("INVALID_ACTION", `Action must be one of: ${ACTIONS.join(", ")}.`));
+          }
+          const all = (await listRecords(storage))
+            .filter((r) => !decisionFilter || decisionOf(r) === decisionFilter)
+            .filter((r) => {
+              if (!actionFilter) return true;
+              const action =
+                r.action ??
+                (r.hint ? pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate }) : undefined);
+              return action === actionFilter;
+            })
+            .sort((a, b) => a.url.localeCompare(b.url));
+          const rowsForExport = await limitToSite(all, url.searchParams.get("site"));
+          const csv = documentsToCsv(rowsForExport);
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="pdf-decisions.csv"`,
+            "Cache-Control": "no-store",
+          });
+          res.end(csv);
+          return;
+        }
+
         if (req.method === "GET" && path === "/api/documents") {
           const status = url.searchParams.get("status");
           if (status && !DOC_STATUSES.includes(status as DocStatus)) {
@@ -344,9 +526,14 @@ export function createApp(opts: AppOptions) {
           if (actionFilter && !ACTIONS.includes(actionFilter as PdfAction)) {
             return send(res, 400, fail("INVALID_ACTION", `Action must be one of: ${ACTIONS.join(", ")}.`));
           }
+          const decisionFilter = url.searchParams.get("decision");
+          if (decisionFilter && !DOC_DECISIONS.includes(decisionFilter as DocDecision)) {
+            return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+          }
           const pageSize = positiveInt(url.searchParams.get("pageSize"), 25, MAX_PAGE_SIZE);
           const all = (await listRecords(storage))
             .filter((r) => !status || r.status === status)
+            .filter((r) => !decisionFilter || decisionOf(r) === decisionFilter)
             .filter((r) => {
               if (!actionFilter) return true;
               const action =
@@ -355,30 +542,103 @@ export function createApp(opts: AppOptions) {
               return action === actionFilter;
             })
             .sort((a, b) => a.url.localeCompare(b.url)); // a stable order, so rows do not jump while the worker runs
-          const lastPage = Math.max(1, Math.ceil(all.length / pageSize));
+          const listed = await limitToSite(all, url.searchParams.get("site"));
+          const lastPage = Math.max(1, Math.ceil(listed.length / pageSize));
           const page = Math.min(positiveInt(url.searchParams.get("page"), 1, Number.MAX_SAFE_INTEGER), lastPage);
-          const rows = all.slice((page - 1) * pageSize, page * pageSize).map(rowOf);
-          return send(res, 200, ok(rows, { page, pageSize, total: all.length }));
+          const rows = listed.slice((page - 1) * pageSize, page * pageSize).map(rowOf);
+          return send(res, 200, ok(rows, { page, pageSize, total: listed.length }));
         }
 
         if (req.method === "GET" && path === "/api/documents/summary") {
-          const all = await listRecords(storage);
+          const all = await limitToSite(await listRecords(storage), url.searchParams.get("site"));
           const counts = Object.fromEntries(DOC_STATUSES.map((s) => [s, 0])) as Record<DocStatus, number>;
           const byHint: Partial<Record<PdfHint, number>> = {};
           const byAction: Record<PdfAction, number> = { fix: 0, "archive-review": 0, human: 0 };
+          const byDecision = emptyByDecision();
           let archiveCandidates = 0;
           for (const r of all) {
             counts[r.status]++;
             if (r.hint) byHint[r.hint] = (byHint[r.hint] ?? 0) + 1;
             if (r.action) byAction[r.action]++;
             else if (r.hint) byAction[pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate })]++;
+            byDecision[decisionOf(r)]++;
             if (r.analysis?.archiveCandidate || r.use === "pre-deadline") archiveCandidates++;
           }
-          const summary: DocumentSummary = { total: all.length, counts, byHint, archiveCandidates, byAction };
+          const summary: DocumentSummary = {
+            total: all.length,
+            counts,
+            byHint,
+            archiveCandidates,
+            byAction,
+            byDecision,
+            undecided: byDecision.undecided,
+          };
           return send(res, 200, ok(summary));
         }
 
+        if (req.method === "POST" && path === "/api/documents/suggest") {
+          const pending = (await listRecords(storage)).filter(
+            (r) => decisionOf(r) === "undecided" && !r.suggestion && (r.status === "analyzed" || r.status === "analysis_failed"),
+          );
+          const todo = (await limitToSite(pending, url.searchParams.get("site"))).slice(0, SUGGEST_BATCH);
+          let suggested = 0;
+          let failed = 0;
+          let firstError: SuggestionError | undefined;
+          for (const record of todo) {
+            try {
+              await applySuggestion(storage, record);
+              suggested++;
+            } catch (err) {
+              failed++;
+              if (!firstError) firstError = err instanceof SuggestionError ? err : new SuggestionError("SUGGESTION_FAILED", err instanceof Error ? err.message : "The model request failed.");
+              if (firstError.code === "NO_MODEL") break;
+            }
+          }
+          if (suggested === 0 && firstError) {
+            const status = firstError.code === "NO_MODEL" ? 503 : 502;
+            return send(res, status, fail(firstError.code, firstError.message));
+          }
+          return send(res, 200, ok({ suggested, failed }));
+        }
+
+        const suggestOne = /^\/api\/documents\/([a-f0-9]{16})\/suggest$/.exec(path);
+        if (suggestOne && req.method === "POST") {
+          const record = await readRecord(storage, suggestOne[1]);
+          if (!record) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
+          try {
+            return send(res, 200, ok(await detailOf(await applySuggestion(storage, record))));
+          } catch (err) {
+            if (err instanceof SuggestionError) {
+              const status = err.code === "NOT_ANALYZED" ? 409 : err.code === "NO_MODEL" ? 503 : 502;
+              return send(res, status, fail(err.code, err.message));
+            }
+            throw err;
+          }
+        }
+
         const doc = /^\/api\/documents\/([a-f0-9]{16})$/.exec(path);
+        if (doc && req.method === "PATCH") {
+          const body = (await readJson(req)) as { decision?: unknown; decisionNote?: unknown };
+          if (typeof body.decision !== "string" || !DOC_DECISIONS.includes(body.decision as DocDecision)) {
+            return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+          }
+          if (body.decisionNote !== undefined && typeof body.decisionNote !== "string") {
+            return send(res, 400, fail("INVALID_NOTE", "decisionNote must be text when provided."));
+          }
+          const note = typeof body.decisionNote === "string" ? body.decisionNote : undefined;
+          if (note !== undefined && note.length > 500) {
+            return send(res, 400, fail("NOTE_TOO_LONG", "Keep the note under 500 characters."));
+          }
+          const updated = await setDecision(storage, doc[1], {
+            decision: body.decision as DocDecision,
+            decisionNote: note,
+          });
+          if (!updated) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
+          const detail: DocumentDetail = { ...rowOf(updated), analysis: updated.analysis };
+          if (updated.sha256) detail.fileUrl = await storage.signedUrl(`pdfs/${updated.sha256}.pdf`, FILE_LINK_SECONDS);
+          return send(res, 200, ok(detail));
+        }
+
         if (req.method === "GET" && doc) {
           const record = await readRecord(storage, doc[1]);
           if (!record) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
@@ -390,6 +650,7 @@ export function createApp(opts: AppOptions) {
       }
 
       if (req.method === "GET" && path === "/api/scans/latest") {
+        await restored;
         return send(res, 200, ok((latestId && scans.get(latestId)) || null));
       }
 
@@ -403,6 +664,7 @@ export function createApp(opts: AppOptions) {
 
       const match = /^\/api\/scans\/([a-f0-9]+)$/.exec(path);
       if (req.method === "GET" && match) {
+        await restored;
         const scan = scans.get(match[1]);
         return scan ? send(res, 200, ok(scan)) : send(res, 404, fail("SCAN_NOT_FOUND", "No scan with that id."));
       }
@@ -425,8 +687,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const writeCode = process.env.WRITE_CODE?.trim() ?? "";
   const port = Number(process.env.PORT) || 3001;
   if (!writeCode) console.warn("WRITE_CODE is not set. The server will refuse every request until it is.");
-  const choice = storageFromEnv();
+  const choice = storageForApp();
   if (choice.storage) console.log(`Storing PDFs in ${choice.label}.`);
   else console.warn(`The document endpoints are off. ${choice.problem}`);
-  createApp({ writeCode, storage: choice.storage ?? undefined, storageProblem: choice.storage ? undefined : choice.problem }).listen(port, () => console.log(`Hyphalayer scanner on http://localhost:${port}`));
+  createApp({ writeCode, storage: choice.storage ?? undefined, storageProblem: choice.storage ? undefined : choice.problem }).listen(port, () => console.log(`MyceliaCheck scanner on http://localhost:${port}`));
 }
