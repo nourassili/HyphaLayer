@@ -80,7 +80,7 @@ The ADA rule can exempt PDFs posted before the compliance date, but not if peopl
 
 | Hint | Meaning |
 | --- | --- |
-| Likely still in use | Linked from a service page (pay, permit, license, apply, form, request, register, renew), or the file name looks like a form. Fix these first, whatever the date. |
+| Likely still in use | Linked from a transactional page (pay, bill, permit, license, apply, form, request, register, renew, enroll), or the file name looks like a form. A generic `/services/` section does not count. Fix these first, whatever the date. |
 | Possible archive candidate | Dated before the compliance date and not linked from a service page. |
 | Dated after the deadline | Modified on or after the compliance date. The exception does not cover it. |
 | Date unknown | No usable date in the file or from the server. |

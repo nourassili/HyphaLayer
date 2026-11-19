@@ -34,12 +34,26 @@ test("service words match whole words only", () => {
   assert.equal(looksLikeService("https://town.test/docs/building_permit_form.pdf"), true);
   assert.equal(looksLikeService("https://town.test/government/information"), false); // "form" inside a word
   assert.equal(looksLikeService("https://town.test/meetings/2019/agenda.pdf"), false);
+  // A generic /services/ section (common on Revize and similar) is not enough on its own.
+  assert.equal(looksLikeService("https://town.test/services/index.php"), false);
+  assert.equal(looksLikeService("https://town.test/services/planning_development/ulurp.php"), false);
+  assert.equal(looksLikeService("https://town.test/services/health_human_services/index.php"), false);
 });
 
-test("a PDF linked from a service page is likely still in use, even when it is old", () => {
+test("a PDF linked from a transactional page is likely still in use, even when it is old", () => {
   const r = classifyUse({ url: "https://town.test/docs/a.pdf", modified: "2015-01-01T00:00:00.000Z" }, ["https://town.test/permits"], DATE);
   assert.equal(r.use, "in-use");
   assert.match(r.reason, /\/permits/);
+});
+
+test("a PDF linked only from a generic /services/ page is judged by its date, not flagged in-use", () => {
+  const r = classifyUse(
+    { url: "https://town.test/docs/bylaws.pdf", modified: "2019-05-01T00:00:00.000Z" },
+    ["https://town.test/services/planning_development/ulurp.php"],
+    DATE,
+  );
+  assert.equal(r.use, "pre-deadline");
+  assert.match(r.reason, /not linked from a service page/);
 });
 
 test("a form-like file name counts as in use even with no linking page", () => {
