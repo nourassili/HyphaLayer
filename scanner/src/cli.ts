@@ -9,7 +9,8 @@ import { loadEnvFile, reviewScan } from "./review.ts";
 const USAGE =
   "Usage: npm run scan -- <url> [--max-pages 30] [--out reports/report.html] [--delay-ms 1000]\n" +
   "                       [--skip-pdfs] [--max-pdfs 100] [--max-verify 100]\n" +
-  "                       [--seed <url>]... [--sitemap] [--json <path>] [--compare previous.json] [--skip-review]";
+  "                       [--seed <url>]... [--sitemap] [--json <path>] [--compare previous.json] [--skip-review]\n" +
+  "                       [--ignore-robots]";
 
 async function main() {
   const { values, positionals } = parseArgs({
@@ -26,6 +27,7 @@ async function main() {
       json: { type: "string" },
       compare: { type: "string" },
       "skip-review": { type: "boolean", default: false },
+      "ignore-robots": { type: "boolean", default: false },
     },
   });
 
@@ -81,6 +83,7 @@ async function main() {
     sitemap: values.sitemap,
     maxPdfs: values["skip-pdfs"] ? undefined : maxPdfs,
     evidenceDir: out.replace(/\.html?$/i, "") + "-evidence",
+    ignoreRobots: values["ignore-robots"],
   });
   await mkdir(dirname(out), { recursive: true });
   const comparison = previous ? compareScans(previous, summary) : undefined;

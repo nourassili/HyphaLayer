@@ -46,7 +46,7 @@ Options:
 | Flag | Purpose |
 | --- | --- |
 | `--max-pages <n>` | Page limit (default 30) |
-| `--delay-ms <n>` | Pause between requests to the site (default 1000) |
+| `--delay-ms <n>` | Pause between requests to the site (default 1000). A longer `Crawl-delay` in `robots.txt` wins, up to 30 seconds. |
 | `--out <path>` | Report path (default `reports/report.html`) |
 | `--json <path>` | Where to save the scan data (default: next to the report) |
 | `--sitemap`, `--seed <url>` | Add pages beyond link crawling |
@@ -55,6 +55,7 @@ Options:
 | `--max-verify <n>` | Cap on `HEAD` requests used to identify extensionless document links (default 100) |
 | `--compare <prev.json>` | Diff against an earlier scan |
 | `--skip-review` | Disable AI review |
+| `--ignore-robots` | Do not read `robots.txt`. Only for sites you own or have permission to scan. |
 
 For AI review, copy `scanner/.env.example` to `scanner/.env` and set `OPENAI_API_KEY`. Without a key, the scan still runs on axe-core and the PDF checks.
 
@@ -73,7 +74,7 @@ Each PDF gets a hint based on its structure. A hint says what kind of work is li
 
 ## Limitations
 
-- **Only scan sites you are allowed to scan.** The crawler reads `robots.txt` only to find sitemaps (with `--sitemap`). It does **not** obey `robots.txt` rules, and it does not send a custom user agent. Keep `--delay-ms` polite. Both are planned fixes.
+- **Only scan sites you are allowed to scan.** The crawler obeys `robots.txt` (Allow, Disallow, wildcards and `Crawl-delay`) and identifies itself as `HyphalayerScanner`. Pages and PDFs it disallows are skipped and listed in the report. If `robots.txt` returns a server error or cannot be reached, the site is left alone. A missing `robots.txt` (404) allows everything. `--ignore-robots` turns this off, for sites you own or have permission to scan. Keep `--delay-ms` polite.
 - **Not a conformance verdict.** Automated checks catch only part of WCAG. The report is a draft to work from. Never describe a site as "compliant" because of it.
 - **Coverage is capped.** The crawl stops at `--max-pages`, and PDF analysis stops at `--max-pdfs`.
 - **AI review sends data to a third party.** With `OPENAI_API_KEY` set, trimmed page text, link and image names, and PDF text samples are sent to OpenAI. Use `--skip-review` or leave the key unset for content you cannot share. Review notes are suggestions, shown separately from axe findings.
@@ -167,7 +168,7 @@ npm run typecheck # type-check
 
 ```
 scanner/
-  src/      crawl, scan, group, pdf, platform, compare, review, report, cli
+  src/      crawl, robots, scan, group, pdf, platform, compare, review, report, cli
   test/     unit and fixture tests
   fixtures/ sample site for tests
 ```
