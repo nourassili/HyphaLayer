@@ -56,6 +56,8 @@ Options:
 | `--compare <prev.json>` | Diff against an earlier scan |
 | `--skip-review` | Disable AI review |
 | `--ignore-robots` | Do not read `robots.txt`. Only for sites you own or have permission to scan. |
+| `--population <n>` | Town population. Picks the ADA compliance date: 50,000 or more is April 26, 2027, under 50,000 is April 26, 2028. |
+| `--compliance-date <YYYY-MM-DD>` | Set the compliance date directly. Overrides `--population`. Default: 2027-04-26. |
 
 For AI review, copy `scanner/.env.example` to `scanner/.env` and set `OPENAI_API_KEY`. Without a key, the scan still runs on axe-core and the PDF checks.
 
@@ -71,6 +73,19 @@ Each PDF gets a hint based on its structure. A hint says what kind of work is li
 | `verify` | Tagged with title and language. A person still has to check it. |
 | `encrypted` | Encrypted. Text was not sampled, so check by hand. |
 | `unreadable` | Could not be downloaded or parsed. |
+
+### Archive hints (the pre-existing documents exception)
+
+The ADA rule can exempt PDFs posted before the compliance date, but not if people still use the file to apply for or reach a service. Each analyzed PDF gets a hint from two facts: its date, and which pages link to it.
+
+| Hint | Meaning |
+| --- | --- |
+| Likely still in use | Linked from a service page (pay, permit, license, apply, form, request, register, renew), or the file name looks like a form. Fix these first, whatever the date. |
+| Possible archive candidate | Dated before the compliance date and not linked from a service page. |
+| Dated after the deadline | Modified on or after the compliance date. The exception does not cover it. |
+| Date unknown | No usable date in the file or from the server. |
+
+These are hints, not legal conclusions. A file's modified date is not the date it was posted, metadata is often missing or wrong, and a link from a service page is judged from the page address, not the page's meaning. A person, and ideally counsel, decides.
 
 ## Limitations
 
@@ -168,7 +183,7 @@ npm run typecheck # type-check
 
 ```
 scanner/
-  src/      crawl, robots, scan, group, pdf, platform, compare, review, report, cli
+  src/      crawl, robots, scan, group, pdf, triage, platform, compare, review, report, cli
   test/     unit and fixture tests
   fixtures/ sample site for tests
 ```
