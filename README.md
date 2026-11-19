@@ -4,6 +4,19 @@ A draft WCAG 2.1 AA accessibility scanner for public websites, aimed at local-go
 
 It crawls a site, runs [axe-core](https://github.com/dequelabs/axe-core) on each page, groups repeated failures, checks linked PDFs, and writes an HTML report.
 
+## Why
+
+Under the DOJ's ADA Title II web rule, US state and local governments must make their web content and mobile apps meet WCAG 2.1 Level AA. In April 2026 the DOJ [extended the compliance dates](https://www.federalregister.gov/documents/2026/04/20/2026-07663/extension-of-compliance-dates-for-nondiscrimination-on-the-basis-of-disability-accessibility-of-web) by one year:
+
+| Entity | Compliance date |
+| --- | --- |
+| Population of 50,000 or more | April 26, 2027 |
+| Population under 50,000, and special district governments | April 26, 2028 |
+
+The rule has exceptions, such as archived content and some pre-existing documents. Existing ADA obligations also still apply before these dates. This tool does not decide which exceptions apply to you. See the [DOJ fact sheet](https://www.ada.gov/resources/2024-03-08-web-rule/) and ask counsel.
+
+Most scanners hand a small town a 400-item list with no priority. This project aims to help decide what to fix first, what is a vendor template problem versus a content problem, and which PDFs need work. Today it covers scanning, grouping, vendor/site-wide tagging, PDF triage hints and scan comparison.
+
 
 ## Features
 
@@ -17,6 +30,8 @@ It crawls a site, runs [axe-core](https://github.com/dequelabs/axe-core) on each
 
 ## Usage
 
+Requires Node.js 20 or newer.
+
 ```bash
 cd scanner
 npm install
@@ -26,18 +41,42 @@ npm run scan -- https://example.com
 
 Outputs `reports/report.html`, plus a `.json` file and a screenshots folder next to it.
 
-Common options:
+Options:
 
 | Flag | Purpose |
 | --- | --- |
 | `--max-pages <n>` | Page limit (default 30) |
-| `--out <path>` | Report path |
+| `--delay-ms <n>` | Pause between requests to the site (default 1000) |
+| `--out <path>` | Report path (default `reports/report.html`) |
+| `--json <path>` | Where to save the scan data (default: next to the report) |
 | `--sitemap`, `--seed <url>` | Add pages beyond link crawling |
 | `--skip-pdfs` | Skip PDF analysis |
+| `--max-pdfs <n>` | Cap on PDFs downloaded and analyzed (default 100) |
+| `--max-verify <n>` | Cap on `HEAD` requests used to identify extensionless document links (default 100) |
 | `--compare <prev.json>` | Diff against an earlier scan |
 | `--skip-review` | Disable AI review |
 
 For AI review, copy `scanner/.env.example` to `scanner/.env` and set `OPENAI_API_KEY`. Without a key, the scan still runs on axe-core and the PDF checks.
+
+### PDF triage hints
+
+Each PDF gets a hint based on its structure. A hint says what kind of work is likely, not whether the file conforms.
+
+| Hint | Meaning |
+| --- | --- |
+| `scanned` | No extractable text. Needs OCR before it can be tagged. |
+| `untagged` | Has text but no structure tree. Needs tagging. |
+| `incomplete` | Tagged, but missing a title or language. |
+| `verify` | Tagged with title and language. A person still has to check it. |
+| `encrypted` | Encrypted. Text was not sampled, so check by hand. |
+| `unreadable` | Could not be downloaded or parsed. |
+
+## Limitations
+
+- **Only scan sites you are allowed to scan.** The crawler reads `robots.txt` only to find sitemaps (with `--sitemap`). It does **not** obey `robots.txt` rules, and it does not send a custom user agent. Keep `--delay-ms` polite. Both are planned fixes.
+- **Not a conformance verdict.** Automated checks catch only part of WCAG. The report is a draft to work from. Never describe a site as "compliant" because of it.
+- **Coverage is capped.** The crawl stops at `--max-pages`, and PDF analysis stops at `--max-pdfs`.
+- **AI review sends data to a third party.** With `OPENAI_API_KEY` set, trimmed page text, link and image names, and PDF text samples are sent to OpenAI. Use `--skip-review` or leave the key unset for content you cannot share. Review notes are suggestions, shown separately from axe findings.
 
 ## How information flows
 
@@ -119,7 +158,8 @@ The AI step only sees text: a trimmed accessibility tree, image and link names, 
 ## Development
 
 ```bash
-npm test          # run tests
+cd scanner
+npm test          # run tests (needs Chromium: npx playwright install chromium)
 npm run typecheck # type-check
 ```
 
