@@ -125,18 +125,22 @@ test("inspectPdf reports files it cannot read instead of throwing", async () => 
   const missing = await inspectPdf(`${base}/missing.pdf`, api);
   assert.equal(missing.hint, "unreadable");
   assert.match(missing.note!, /404/);
+  assert.deepEqual(missing.failure, { stage: "fetch", code: "HTTP_ERROR", message: "HTTP 404", httpStatus: 404 });
 
   const html = await inspectPdf(`${base}/html.pdf`, api);
   assert.equal(html.hint, "unreadable");
   assert.match(html.note!, /not a PDF/);
+  assert.equal(html.failure?.code, "NOT_PDF");
 
   const corrupt = await inspectPdf(`${base}/corrupt.pdf`, api);
   assert.equal(corrupt.hint, "unreadable");
   assert.ok(corrupt.note);
+  assert.equal(corrupt.failure?.stage, "analyze");
 
   const big = await inspectPdf(`${base}/big.pdf`, api, { maxBytes: 1024 });
   assert.equal(big.hint, "unreadable");
   assert.match(big.note!, /limit/);
+  assert.equal(big.failure?.code, "TOO_LARGE");
 });
 
 test("registrableDomain keeps the site, drops subdomains", () => {
