@@ -2,10 +2,10 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { DOC_DECISIONS, decisionOf, fail, groupFailures, ok } from "./contract.ts";
-import type { ApiResponse, DocDecision, DocumentSummary, FailureGroup, ModelSuggestion } from "./contract.ts";
+import { ASSIGNEES, DOC_DECISIONS, STAGES, WORK_STATES, decisionOf, fail, groupFailures, ok, stageOf } from "./contract.ts";
+import type { ActivityItem, ApiResponse, Assignee, Dashboard, DocDecision, DocumentSummary, FailureGroup, ModelSuggestion, Stage, WorkState } from "./contract.ts";
 import { crawl } from "./crawl.ts";
-import { MAX_BATCH, documentsToCsv, listRecords, readRecord, setDecision, uploadBatch, writeRecord } from "./documents.ts";
+import { MAX_BATCH, WorkflowError, documentsToCsv, evidenceToCsv, listRecords, readRecord, setDecision, setWork, uploadBatch, withHistory, writeRecord } from "./documents.ts";
 import type { DocumentRecord, FetchOne } from "./documents.ts";
 import { fetchPdf } from "./pdf.ts";
 import { pdfAction, pdfNextStep } from "./pdfActions.ts";
@@ -14,12 +14,13 @@ import { renderReport } from "./report.ts";
 import type { ReportDecision } from "./report.ts";
 import { loadEnvFile, suggestFromDocument, suggestInputFrom } from "./review.ts";
 import type { FreshSuggestion } from "./review.ts";
-import { readLatestSite, saveSite, siteByShare } from "./sites.ts";
+import { addPdfLinks, readLatestSite, saveSite, siteByShare } from "./sites.ts";
 import { storageForApp } from "./storage.ts";
 import type { Storage } from "./storage.ts";
 import { request as playwrightRequest } from "playwright";
 import type { DocStatus, DocumentDetail, DocumentRow } from "./contract.ts";
-import { PAGE_HTML } from "./server-page.ts";
+import { pageHtml, webAsset } from "./server-page.ts";
+import { rescanDocument } from "./workflow.ts";
 import { complianceDateFor, DEFAULT_COMPLIANCE_DATE } from "./triage.ts";
 import type { Impact, PdfHint, PdfUse, ScanSummary } from "./types.ts";
 
@@ -39,6 +40,8 @@ export interface ScanBrief {
   findings: number;
   findingsByImpact: Record<Impact, number>;
   pdfsFound: number;
+  /** Every PDF address the crawl found, read or not. This is what "save the PDFs" saves. */
+  pdfUrls: string[];
   pdfsAnalyzed: number;
   pdfsNotInspected: number;
   pdfs: {
@@ -87,6 +90,7 @@ export function briefOf(s: ScanSummary): ScanBrief {
     findings: s.findings.length,
     findingsByImpact: byImpact,
     pdfsFound: s.pdfLinks.length,
+    pdfUrls: [...new Set([...s.pdfLinks, ...s.pdfs.map((p) => p.url)])],
     pdfsAnalyzed: s.pdfs.length,
     pdfsNotInspected: s.pdfsNotInspected,
     pdfs,
@@ -150,7 +154,21 @@ function rowOf(r: DocumentRecord): DocumentRow {
     decisionNote: r.decisionNote,
     suggestion: r.suggestion,
     suggestionError: r.suggestionError,
+    assignee: r.assignee,
+    work: r.work,
+    stage: stageOf(r),
   };
+}
+
+function emptyByStage(): Record<Stage, number> {
+  return { decide: 0, fix: 0, progress: 0, verify: 0, done: 0 };
+}
+
+/** Whole days from today (UTC) to a YYYY-MM-DD date. Negative once it has passed. */
+export function daysUntil(date: string, now: Date = new Date()): number {
+  const target = Date.parse(date + "T00:00:00Z");
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((target - today) / 86_400_000);
 }
 
 function emptyByDecision(): Record<DocDecision, number> {
@@ -250,7 +268,7 @@ export function createApp(opts: AppOptions) {
     : Promise.resolve();
 
   async function detailOf(record: DocumentRecord): Promise<DocumentDetail> {
-    const detail: DocumentDetail = { ...rowOf(record), analysis: record.analysis };
+    const detail: DocumentDetail = { ...rowOf(record), analysis: record.analysis, history: record.history };
     if (record.sha256 && opts.storage) detail.fileUrl = await opts.storage.signedUrl(`pdfs/${record.sha256}.pdf`, FILE_LINK_SECONDS);
     return detail;
   }
@@ -278,12 +296,15 @@ export function createApp(opts: AppOptions) {
       throw new SuggestionError("NO_MODEL", "No model is configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY and try again. You can still record a decision yourself.");
     }
     const now = new Date().toISOString();
-    const saved: DocumentRecord = {
-      ...record,
-      suggestion: { ...suggestion, suggestedAt: now },
-      suggestionError: undefined,
-      updatedAt: now,
-    };
+    const saved: DocumentRecord = withHistory(
+      {
+        ...record,
+        suggestion: { ...suggestion, suggestedAt: now },
+        suggestionError: undefined,
+        updatedAt: now,
+      },
+      { at: now, by: "model", kind: "suggested", text: "Suggested: " + suggestion.decision + ". " + suggestion.text },
+    );
     await writeRecord(storage, saved);
     return saved;
   }
@@ -319,8 +340,17 @@ export function createApp(opts: AppOptions) {
     try {
       if (req.method === "GET" && path === "/") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-        res.end(PAGE_HTML);
+        res.end(pageHtml());
         return;
+      }
+
+      if (req.method === "GET") {
+        const asset = webAsset(path);
+        if (asset) {
+          res.writeHead(200, { "Content-Type": asset.type, "Cache-Control": asset.immutable ? "public, max-age=31536000, immutable" : "no-store" });
+          res.end(asset.body);
+          return;
+        }
       }
 
       if (req.method === "POST" && path === "/api/auth") {
@@ -478,6 +508,8 @@ export function createApp(opts: AppOptions) {
           const fetcher = await (opts.openFetcher ?? defaultFetcher)();
           try {
             const results = await uploadBatch(storage, items, fetcher.fetchOne);
+            // Files added by hand belong to the site being reviewed, so they appear in its queue.
+            await addPdfLinks(storage, results.filter((r) => r.outcome !== "fetch_failed").map((r) => r.url));
             const count = (o: string) => results.filter((r) => r.outcome === o).length;
             return send(res, 200, ok({ queued: count("queued"), unchanged: count("unchanged"), failed: count("fetch_failed"), results }));
           } finally {
@@ -518,7 +550,7 @@ export function createApp(opts: AppOptions) {
 
         if (req.method === "GET" && path === "/api/documents") {
           const status = url.searchParams.get("status");
-          if (status && !DOC_STATUSES.includes(status as DocStatus)) {
+          if (status && status !== "failed" && !DOC_STATUSES.includes(status as DocStatus)) {
             return send(res, 400, fail("INVALID_STATUS", `Status must be one of: ${DOC_STATUSES.join(", ")}.`));
           }
           const actionFilter = url.searchParams.get("action");
@@ -530,9 +562,16 @@ export function createApp(opts: AppOptions) {
           if (decisionFilter && !DOC_DECISIONS.includes(decisionFilter as DocDecision)) {
             return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
           }
+          const stageFilter = url.searchParams.get("stage");
+          if (stageFilter && !STAGES.includes(stageFilter as Stage)) {
+            return send(res, 400, fail("INVALID_STAGE", `Stage must be one of: ${STAGES.join(", ")}.`));
+          }
+          const query = (url.searchParams.get("q") ?? "").trim().toLowerCase().slice(0, 100);
           const pageSize = positiveInt(url.searchParams.get("pageSize"), 25, MAX_PAGE_SIZE);
           const all = (await listRecords(storage))
-            .filter((r) => !status || r.status === status)
+            .filter((r) => !status || (status === "failed" ? r.status === "fetch_failed" || r.status === "analysis_failed" : r.status === status))
+            .filter((r) => !stageFilter || stageOf(r) === stageFilter)
+            .filter((r) => !query || r.url.toLowerCase().includes(query))
             .filter((r) => !decisionFilter || decisionOf(r) === decisionFilter)
             .filter((r) => {
               if (!actionFilter) return true;
@@ -541,7 +580,8 @@ export function createApp(opts: AppOptions) {
                 (r.hint ? pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate }) : undefined);
               return action === actionFilter;
             })
-            .sort((a, b) => a.url.localeCompare(b.url)); // a stable order, so rows do not jump while the worker runs
+            // Files that look still in use first, then by address: a stable order, so rows do not jump while the worker runs.
+            .sort((a, b) => Number(b.use === "in-use") - Number(a.use === "in-use") || a.url.localeCompare(b.url));
           const listed = await limitToSite(all, url.searchParams.get("site"));
           const lastPage = Math.max(1, Math.ceil(listed.length / pageSize));
           const page = Math.min(positiveInt(url.searchParams.get("page"), 1, Number.MAX_SAFE_INTEGER), lastPage);
@@ -555,9 +595,11 @@ export function createApp(opts: AppOptions) {
           const byHint: Partial<Record<PdfHint, number>> = {};
           const byAction: Record<PdfAction, number> = { fix: 0, "archive-review": 0, human: 0 };
           const byDecision = emptyByDecision();
+          const byStage = emptyByStage();
           let archiveCandidates = 0;
           for (const r of all) {
             counts[r.status]++;
+            byStage[stageOf(r)]++;
             if (r.hint) byHint[r.hint] = (byHint[r.hint] ?? 0) + 1;
             if (r.action) byAction[r.action]++;
             else if (r.hint) byAction[pdfAction({ hint: r.hint, use: r.use, archiveCandidate: r.analysis?.archiveCandidate })]++;
@@ -572,8 +614,82 @@ export function createApp(opts: AppOptions) {
             byAction,
             byDecision,
             undecided: byDecision.undecided,
+            byStage,
           };
           return send(res, 200, ok(summary));
+        }
+
+        if (req.method === "GET" && path === "/api/documents/evidence.csv") {
+          const records = await limitToSite(await listRecords(storage), url.searchParams.get("site"));
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="evidence-trail.csv"`,
+            "Cache-Control": "no-store",
+          });
+          res.end(evidenceToCsv(records));
+          return;
+        }
+
+        if (req.method === "GET" && path === "/api/documents/dashboard") {
+          const records = await limitToSite(await listRecords(storage), url.searchParams.get("site"));
+          const site = opts.storage ? await readLatestSite(opts.storage) : null;
+          const byStage = emptyByStage();
+          const byAssignee: Dashboard["byAssignee"] = { agency: 0, vendor: 0, unassigned: 0 };
+          let waiting = 0;
+          let failed = 0;
+          let suggestions = 0;
+          let inUseUndecided = 0;
+          const activity: ActivityItem[] = [];
+          for (const r of records) {
+            const stage = stageOf(r);
+            byStage[stage]++;
+            if (r.status === "fetched" || r.status === "analyzing") waiting++;
+            if (r.status === "fetch_failed" || r.status === "analysis_failed") failed++;
+            if (decisionOf(r) === "undecided") {
+              if (r.suggestion) suggestions++;
+              if (r.use === "in-use") inUseUndecided++;
+            }
+            if (stage === "fix" || stage === "progress" || stage === "verify") byAssignee[r.assignee ?? "unassigned"]++;
+            // "Found on the website" is one line per file and would bury the decisions. It stays in the evidence trail.
+            for (const h of r.history ?? []) if (h.kind !== "found") activity.push({ ...h, id: r.id, url: r.url });
+          }
+          activity.sort((a, b) => b.at.localeCompare(a.at));
+          const complianceDate = site?.summary.complianceDate ?? DEFAULT_COMPLIANCE_DATE;
+          const data: Dashboard = {
+            site: site
+              ? {
+                  startUrl: site.startUrl,
+                  scannedAt: site.scannedAt,
+                  platform: site.summary.platform,
+                  pagesScanned: site.summary.pages.length,
+                  findings: site.summary.findings.length,
+                  complianceDate,
+                  daysLeft: daysUntil(complianceDate),
+                }
+              : null,
+            total: records.length,
+            byStage,
+            waiting,
+            failed,
+            byAssignee,
+            suggestions,
+            inUseUndecided,
+            activity: activity.slice(0, 8),
+          };
+          return send(res, 200, ok(data));
+        }
+
+        const rescan = /^\/api\/documents\/([a-f0-9]{16})\/rescan$/.exec(path);
+        if (rescan && req.method === "POST") {
+          const site = await readLatestSite(storage);
+          const fetcher = await (opts.openFetcher ?? defaultFetcher)();
+          try {
+            const result = await rescanDocument(storage, rescan[1], fetcher.fetchOne, { complianceDate: site?.summary.complianceDate });
+            if (!result) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
+            return send(res, 200, ok({ outcome: result.outcome, reopened: result.reopened, document: await detailOf(result.record) }));
+          } finally {
+            await fetcher.close();
+          }
         }
 
         if (req.method === "POST" && path === "/api/documents/suggest") {
@@ -618,33 +734,48 @@ export function createApp(opts: AppOptions) {
 
         const doc = /^\/api\/documents\/([a-f0-9]{16})$/.exec(path);
         if (doc && req.method === "PATCH") {
-          const body = (await readJson(req)) as { decision?: unknown; decisionNote?: unknown };
-          if (typeof body.decision !== "string" || !DOC_DECISIONS.includes(body.decision as DocDecision)) {
+          const body = (await readJson(req)) as { decision?: unknown; decisionNote?: unknown; work?: unknown; assignee?: unknown };
+          const hasWork = body.work !== undefined || body.assignee !== undefined;
+          if (body.decision === undefined && !hasWork) {
             return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
           }
-          if (body.decisionNote !== undefined && typeof body.decisionNote !== "string") {
-            return send(res, 400, fail("INVALID_NOTE", "decisionNote must be text when provided."));
+          let updated: DocumentRecord | null = null;
+          if (body.decision !== undefined) {
+            if (typeof body.decision !== "string" || !DOC_DECISIONS.includes(body.decision as DocDecision)) {
+              return send(res, 400, fail("INVALID_DECISION", `Decision must be one of: ${DOC_DECISIONS.join(", ")}.`));
+            }
+            if (body.decisionNote !== undefined && typeof body.decisionNote !== "string") {
+              return send(res, 400, fail("INVALID_NOTE", "decisionNote must be text when provided."));
+            }
+            const note = typeof body.decisionNote === "string" ? body.decisionNote : undefined;
+            if (note !== undefined && note.length > 500) {
+              return send(res, 400, fail("NOTE_TOO_LONG", "Keep the note under 500 characters."));
+            }
+            updated = await setDecision(storage, doc[1], { decision: body.decision as DocDecision, decisionNote: note });
+            if (!updated) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
           }
-          const note = typeof body.decisionNote === "string" ? body.decisionNote : undefined;
-          if (note !== undefined && note.length > 500) {
-            return send(res, 400, fail("NOTE_TOO_LONG", "Keep the note under 500 characters."));
+          if (hasWork) {
+            if (body.work !== undefined && (typeof body.work !== "string" || !WORK_STATES.includes(body.work as WorkState))) {
+              return send(res, 400, fail("INVALID_WORK", `Work must be one of: ${WORK_STATES.join(", ")}.`));
+            }
+            if (body.assignee !== undefined && body.assignee !== null && !ASSIGNEES.includes(body.assignee as Assignee)) {
+              return send(res, 400, fail("INVALID_ASSIGNEE", `Assignee must be one of: ${ASSIGNEES.join(", ")}.`));
+            }
+            try {
+              updated = await setWork(storage, doc[1], { work: body.work as WorkState | undefined, assignee: body.assignee as Assignee | null | undefined });
+            } catch (err) {
+              if (err instanceof WorkflowError) return send(res, 409, fail(err.code, err.message));
+              throw err;
+            }
+            if (!updated) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
           }
-          const updated = await setDecision(storage, doc[1], {
-            decision: body.decision as DocDecision,
-            decisionNote: note,
-          });
-          if (!updated) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
-          const detail: DocumentDetail = { ...rowOf(updated), analysis: updated.analysis };
-          if (updated.sha256) detail.fileUrl = await storage.signedUrl(`pdfs/${updated.sha256}.pdf`, FILE_LINK_SECONDS);
-          return send(res, 200, ok(detail));
+          return send(res, 200, ok(await detailOf(updated!)));
         }
 
         if (req.method === "GET" && doc) {
           const record = await readRecord(storage, doc[1]);
           if (!record) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
-          const detail: DocumentDetail = { ...rowOf(record), analysis: record.analysis };
-          if (record.sha256) detail.fileUrl = await storage.signedUrl(`pdfs/${record.sha256}.pdf`, FILE_LINK_SECONDS);
-          return send(res, 200, ok(detail));
+          return send(res, 200, ok(await detailOf(record)));
         }
         return send(res, 404, fail("NOT_FOUND", "No such endpoint."));
       }

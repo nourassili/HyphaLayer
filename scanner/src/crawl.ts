@@ -179,7 +179,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   const start = new URL(opts.startUrl);
-  const origin = start.origin;
+  let origin = start.origin;
   const timeout = opts.timeoutMs ?? 30_000;
   const complianceDate = opts.complianceDate ?? DEFAULT_COMPLIANCE_DATE;
   const maxVerify = opts.maxVerify ?? 100;
@@ -318,6 +318,15 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
         if (type && !type.includes("html")) {
           skipped.push({ url, reason: `not HTML (${type.split(";")[0]})` });
           continue;
+        }
+
+        // A start address that redirects (www to the bare domain, or the reverse) moves the site's origin with it.
+        // Without this every link on the page looks like it leaves the site, and the crawl ends after one page.
+        if (pages.length === 0) {
+          const landed = new URL(page.url());
+          if (landed.origin !== origin && registrableDomain(landed.hostname) === registrableDomain(new URL(origin).hostname)) {
+            origin = landed.origin;
+          }
         }
 
         const hrefs = await page.$$eval("a[href]", (as) =>

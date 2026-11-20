@@ -66,6 +66,49 @@ export const DECISION_LABELS: Record<DocDecision, string> = {
   undecided: "Undecided",
 };
 
+/** Who does the fixing. The vendor owns template problems, the agency owns its own content. */
+export type Assignee = "agency" | "vendor";
+export const ASSIGNEES: Assignee[] = ["agency", "vendor"];
+
+/** Where the work is once a file is marked fix or replace. */
+export type WorkState = "open" | "in_progress" | "fixed" | "verified";
+export const WORK_STATES: WorkState[] = ["open", "in_progress", "fixed", "verified"];
+
+/**
+ * The column a file sits in on the dashboard. Derived from decision and work, never stored,
+ * so it cannot drift out of step with them.
+ */
+export type Stage = "decide" | "fix" | "progress" | "verify" | "done";
+export const STAGES: Stage[] = ["decide", "fix", "progress", "verify", "done"];
+
+export const STAGE_LABELS: Record<Stage, string> = {
+  decide: "To decide",
+  fix: "To fix",
+  progress: "In progress",
+  verify: "To verify",
+  done: "Done",
+};
+
+export function stageOf(r: { decision?: DocDecision; work?: WorkState; assignee?: Assignee }): Stage {
+  const decision = decisionOf(r);
+  if (decision === "undecided") return "decide";
+  if (decision === "archive" || decision === "keep") return "done";
+  if (r.work === "verified") return "done";
+  if (r.work === "fixed") return "verify";
+  if (r.work === "in_progress" || r.assignee) return "progress";
+  return "fix";
+}
+
+/** One dated line in a file's trail. The trail is the evidence, so entries are only ever added. */
+export interface HistoryEntry {
+  at: string;
+  /** Who did it: a person at the keyboard, the model, or the system (scan, re-scan). */
+  by: "person" | "model" | "system";
+  kind: "found" | "suggested" | "decided" | "assigned" | "work" | "rescan" | "note";
+  /** One plain sentence. */
+  text: string;
+}
+
 /** A model's proposed decision. It is not the decision until a person approves it. */
 export interface ModelSuggestion {
   decision: Exclude<DocDecision, "undecided">;
@@ -106,11 +149,18 @@ export interface DocumentRow {
   /** Model proposal. Shown separately and ignored until a person records a decision. */
   suggestion?: ModelSuggestion;
   suggestionError?: string;
+  /** Who is doing the work, and how far along it is. Only meaningful for fix and replace. */
+  assignee?: Assignee;
+  work?: WorkState;
+  /** Derived from the fields above. Always sent, so the page never has to work it out. */
+  stage?: Stage;
 }
 
 /** Everything the side panel shows for one PDF. */
 export interface DocumentDetail extends DocumentRow {
   analysis?: DocumentAnalysis;
+  /** Newest last. */
+  history?: HistoryEntry[];
   /** Short-lived link to the stored file. */
   fileUrl?: string;
 }
@@ -136,6 +186,39 @@ export interface DocumentSummary {
   byDecision: Record<DocDecision, number>;
   /** How many still need a human decision. */
   undecided: number;
+  byStage: Record<Stage, number>;
+}
+
+/** One line in the activity feed: a history entry plus the file it belongs to. */
+export interface ActivityItem extends HistoryEntry {
+  id: string;
+  url: string;
+}
+
+/** What the dashboard shows. One request, so the page paints in one go. */
+export interface Dashboard {
+  site: {
+    startUrl: string;
+    scannedAt: string;
+    platform: string | null;
+    pagesScanned: number;
+    findings: number;
+    complianceDate: string;
+    /** Whole days from today to the compliance date. Negative once it has passed. */
+    daysLeft: number;
+  } | null;
+  total: number;
+  byStage: Record<Stage, number>;
+  /** Files waiting on the worker, or that could not be read. */
+  waiting: number;
+  failed: number;
+  /** Fix and replace files, split by who owns the work. */
+  byAssignee: Record<Assignee | "unassigned", number>;
+  /** Files with a model suggestion nobody has approved yet. */
+  suggestions: number;
+  /** Files likely still in use that have no decision. */
+  inUseUndecided: number;
+  activity: ActivityItem[];
 }
 
 export interface FailureGroup {

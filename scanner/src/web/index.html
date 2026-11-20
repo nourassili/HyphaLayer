@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyceliaCheck</title>
+<link rel="preload" href="/assets/public-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/source-serif-4.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Cpath d=%27M2.5 19c4 0 5.500-7 9.500-7s5.500 7 9.500 7M12 12V4M12 12c-2-3.500-5-4.500-8.500-4.500M12 12c2-3.500 5-4.500 8.500-4.500%27 fill=%27none%27 stroke=%27%231f6b56%27 stroke-width=%271.800%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<section id="gate" class="gate" aria-labelledby="gate-h" hidden>
+  <h1 id="gate-h">Enter the access code</h1>
+  <p class="lede">This scanner fetches pages for you, so only people with the code can use it.</p>
+  <form id="login" class="field">
+    <input type="text" name="username" autocomplete="username" value="scanner" hidden>
+    <label for="code">Access code</label>
+    <input id="code" type="password" autocomplete="current-password" required>
+    <div class="row"><button class="btn" type="submit">Sign in</button></div>
+  </form>
+  <p id="msg-login" role="status"></p>
+</section>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="wrap">
+      <div class="brand">
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M2.5 19c4 0 5.5-7 9.500-7s5.500 7 9.500 7M12 12V4M12 12c-2-3.500-5-4.500-8.500-4.500M12 12c2-3.500 5-4.500 8.500-4.500" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <b>MyceliaCheck</b>
+      </div>
+      <nav class="nav" role="tablist" aria-label="Sections">
+        <button class="tab" role="tab" id="tab-dashboard" aria-controls="view-dashboard" aria-selected="true" data-view="dashboard">Dashboard</button>
+        <button class="tab" role="tab" id="tab-queue" aria-controls="view-queue" aria-selected="false" tabindex="-1" data-view="queue">Review queue <span class="pill" id="pill" hidden></span></button>
+        <button class="tab" role="tab" id="tab-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1" data-view="scan">Scan<span class="long"> a website</span></button>
+      </nav>
+      <p class="scope" id="scope" hidden></p>
+    </div>
+  </header>
+
+  <main id="main" class="wrap" tabindex="-1">
+    <!-- Dashboard -->
+    <section class="view" id="view-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
+      <div id="dash" aria-live="polite"></div>
+    </section>
+
+    <!-- Review queue -->
+    <section class="view" id="view-queue" role="tabpanel" aria-labelledby="tab-queue" hidden>
+      <div class="view-head">
+        <h2>Review queue</h2>
+        <p class="lede" id="stage-help"></p>
+      </div>
+      <div class="chips" id="chips" role="group" aria-label="Show files that are"></div>
+      <div class="tools">
+        <div class="field">
+          <label for="search">Find a file</label>
+          <input id="search" type="search" placeholder="Part of a file name or address" autocomplete="off">
+        </div>
+        <div class="row">
+          <button class="btn quiet" type="button" id="suggest-all" hidden>Ask the model for suggestions</button>
+          <a class="btn quiet" id="export-csv" href="/api/documents/export.csv">Download list (CSV)</a>
+        </div>
+      </div>
+      <div id="queue-note" aria-live="polite"></div>
+      <div id="queue"></div>
+    </section>
+
+    <!-- Scan -->
+    <section class="view" id="view-scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
+      <div class="view-head">
+        <h2>Scan a website</h2>
+        <p class="lede">Checks the pages for accessibility problems and finds the PDFs they link to. Nothing is saved until you choose to save the PDFs.</p>
+      </div>
+
+      <form id="start" class="scan-form">
+        <div class="field">
+          <label for="url">Website address</label>
+          <div class="url">
+            <input id="url" type="url" placeholder="https://www.example.gov" required>
+            <button class="btn" type="submit" id="go">Scan website</button>
+            <button class="btn danger" type="button" id="stop" hidden>Stop and keep results</button>
+          </div>
+        </div>
+        <details class="more">
+          <summary>Parameters</summary>
+          <div class="field" style="margin-bottom: var(--s5)">
+            <label for="population">Town population</label>
+            <input id="population" type="number" min="0" inputmode="numeric" placeholder="Optional, for example 25000" style="max-width: 18rem">
+            <p class="help">Sets your deadline. A population of 50,000 or more has until April 26, 2027. Under 50,000 has until April 26, 2028. Left blank, the 2027 date is used.</p>
+          </div>
+          <div class="limits">
+            <div class="limit">
+              <label class="label" for="pages">Pages to check</label>
+              <input id="pages" type="number" min="1" value="10">
+              <label class="check"><input id="pages-all" type="checkbox"> No limit</label>
+            </div>
+            <div class="limit">
+              <label class="label" for="pdfs">PDFs to read</label>
+              <input id="pdfs" type="number" min="0" value="10">
+              <label class="check"><input id="pdfs-all" type="checkbox"> No limit</label>
+            </div>
+            <div class="limit">
+              <label class="label" for="minutes">Time limit in minutes</label>
+              <input id="minutes" type="number" min="1" max="240" value="10" required>
+              <p class="help">The scan always stops here and keeps what it found.</p>
+            </div>
+          </div>
+        </details>
+      </form>
+
+      <div id="progress" class="progress" hidden>
+        <p id="progress-text"></p>
+        <progress id="progress-bar" max="100" value="0" aria-label="Time used"></progress>
+      </div>
+      <div id="msg-crawl" aria-live="polite"></div>
+      <div id="out"></div>
+
+      <details class="more" id="manual">
+        <summary>Add PDF addresses by hand</summary>
+        <form id="batch" class="field" style="max-width: 46rem">
+          <label for="urls">PDF addresses</label>
+          <textarea id="urls" spellcheck="false" placeholder="https://www.example.gov/files/agenda.pdf"></textarea>
+          <p class="help">One address per line, up to 200 at a time. A permanent copy of each file is saved, and a file that has not changed since you last saved it is skipped.</p>
+          <div class="row"><button class="btn" type="submit" id="send">Save PDFs</button></div>
+        </form>
+        <div id="msg-store" aria-live="polite" style="margin-top: var(--s4)"></div>
+      </details>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <p>Draft. Results are not a conformance claim, and automated checks catch only part of WCAG. A model suggestion is not a decision until you approve it.</p>
+    </div>
+  </footer>
+</div>
+
+<dialog id="detail" aria-labelledby="detail-h"><div class="drawer" id="detail-body"></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

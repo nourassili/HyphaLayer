@@ -84,6 +84,20 @@ export async function readLatestSite(storage: Storage): Promise<SiteRecord | nul
   return id ? readSite(storage, id) : null;
 }
 
+/**
+ * Add PDF addresses to the current site, so files a person adds by hand show up in the same review
+ * as the ones the crawl found. Returns the site, or null when nothing has been scanned yet.
+ */
+export async function addPdfLinks(storage: Storage, urls: string[]): Promise<SiteRecord | null> {
+  const site = await readLatestSite(storage);
+  if (!site) return null;
+  const merged = [...new Set([...site.summary.pdfLinks, ...urls])];
+  if (merged.length === site.summary.pdfLinks.length) return site;
+  const next: SiteRecord = { ...site, summary: { ...site.summary, pdfLinks: merged } };
+  await storage.put(siteKey(site.id), Buffer.from(JSON.stringify(next)), "application/json");
+  return next;
+}
+
 export async function siteByShare(storage: Storage, token: string): Promise<SiteRecord | null> {
   if (!/^[a-f0-9]{32}$/.test(token)) return null;
   const bytes = await storage.get(sharePointer(token));
