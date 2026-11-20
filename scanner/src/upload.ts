@@ -6,7 +6,7 @@ import { MAX_BATCH, uploadBatch } from "./documents.ts";
 import type { FetchOne } from "./documents.ts";
 import { fetchPdf } from "./pdf.ts";
 import { loadEnvFile } from "./review.ts";
-import { R2Storage, R2_ENV_HELP, r2ConfigFromEnv } from "./storage.ts";
+import { storageFromEnv } from "./storage.ts";
 import { request } from "playwright";
 
 const USAGE =
@@ -25,9 +25,9 @@ const { values, positionals } = parseArgs({
   options: { urls: { type: "string" }, dir: { type: "string" } },
 });
 
-const config = r2ConfigFromEnv();
-if (!config) {
-  console.error(`R2 is not configured. ${R2_ENV_HELP}`);
+const choice = storageFromEnv();
+if (!choice.storage) {
+  console.error(choice.problem);
   process.exit(2);
 }
 
@@ -57,7 +57,8 @@ const fetchOne: FetchOne = async (url) => {
   return fetchPdf(url, context);
 };
 
-const storage = new R2Storage(config);
+const storage = choice.storage;
+console.log(`Storing in ${choice.label}.`);
 let queued = 0;
 let unchanged = 0;
 const failures: string[] = [];

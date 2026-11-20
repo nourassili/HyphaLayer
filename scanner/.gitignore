@@ -1,4 +1,6 @@
 node_modules/
 reports/
+*.env
+storage/
 storage/
 .env

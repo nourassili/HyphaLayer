@@ -676,7 +676,7 @@ async function openDoc(id) {
     (a ? row("Tagged", a.tagged ? "Yes" : "No") + row("Title", esc(a.title || "None")) + row("Language", esc(a.lang || "None")) +
       row("Text", a.hasText ? "Has selectable text" : "No selectable text") +
       row("Structure", s.headings.length || s.tables || s.figures ? esc((s.headings.slice(0, 6).join(", ") || "No headings") + "; " + plural(s.tables, "table") + "; " + plural(s.figures, "figure") + ", " + s.figuresWithAlt + " with alt text") : "No headings, tables, or figures") +
-      row("Last changed", esc(a.modified ? a.modified.slice(0, 10) : "Unknown") + (a.archiveCandidate ? " (possible archive candidate)" : "")) : "") +
+      row("Last changed", esc(a.modified ? a.modified.slice(0, 10) : "Unknown")) : "") +
     (d.foundOn.length ? row("Found on", d.foundOn.map(esc).join("<br>")) : "") + "</dl>" +
     (a && a.textSample ? "<h3>Start of the text</h3><div class='sample'>" + esc(a.textSample) + "</div>" : "") +
     "<div class='row'>" + (d.fileUrl ? "<a class='button quiet' href='" + esc(d.fileUrl) + "' target='_blank' rel='noopener'>Open the stored file</a>" : "") + "<button type='button' id='close'>Close</button></div>";
