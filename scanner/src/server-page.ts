@@ -156,7 +156,7 @@ export const PAGE_HTML = `<!doctype html>
 <div class="page">
   <header class="brand">
     <h1>Hyphalayer</h1>
-    <p>Accessibility scanner for public websites and their PDFs</p>
+    <p>Scan, triage, assign, fix, verify, evidence</p>
   </header>
 
   <section id="gate" class="panel" aria-labelledby="gate-h" style="border-top: 1px solid var(--line)">
@@ -502,7 +502,7 @@ async function loadDocs() {
   $("worker-note").innerHTML = waiting
     ? "<p class='note warn'>" + plural(waiting, "file") + " waiting. If this number does not go down, the worker is not running. Start it in a terminal with <code>npm run worker</code>.</p>" : "";
   $("summary").innerHTML = sum.total
-    ? glance([[sum.total, "documents stored"], [c.analyzed, "analyzed"], [waiting, "waiting"], [c.fetch_failed + c.analysis_failed, "failed"], [sum.archiveCandidates, "possible archive candidates"]])
+    ? glance([[sum.total, "documents stored"], [c.analyzed, "analyzed"], [waiting, "waiting"], [c.fetch_failed + c.analysis_failed, "failed"]])
     : "";
 
   if (!list.data.length) {
@@ -531,7 +531,7 @@ async function openDoc(id) {
     (a ? row("Tagged", a.tagged ? "Yes" : "No") + row("Title", esc(a.title || "None")) + row("Language", esc(a.lang || "None")) +
       row("Text", a.hasText ? "Has selectable text" : "No selectable text") +
       row("Structure", s.headings.length || s.tables || s.figures ? esc((s.headings.slice(0, 6).join(", ") || "No headings") + "; " + plural(s.tables, "table") + "; " + plural(s.figures, "figure") + ", " + s.figuresWithAlt + " with alt text") : "No headings, tables, or figures") +
-      row("Last changed", esc(a.modified ? a.modified.slice(0, 10) : "Unknown") + (a.archiveCandidate ? " (possible archive candidate)" : "")) : "") +
+      row("Last changed", esc(a.modified ? a.modified.slice(0, 10) : "Unknown")) : "") +
     (d.foundOn.length ? row("Found on", d.foundOn.map(esc).join("<br>")) : "") + "</dl>" +
     (a && a.textSample ? "<h3>Start of the text</h3><div class='sample'>" + esc(a.textSample) + "</div>" : "") +
     "<div class='row'>" + (d.fileUrl ? "<a class='button quiet' href='" + esc(d.fileUrl) + "' target='_blank' rel='noopener'>Open the stored file</a>" : "") + "<button type='button' id='close'>Close</button></div>";

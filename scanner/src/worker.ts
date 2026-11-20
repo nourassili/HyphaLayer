@@ -3,7 +3,7 @@ import { listRecords, pdfKey, queueKey, readRecord, writeRecord } from "./docume
 import type { DocumentRecord } from "./documents.ts";
 import { analyzeFetched } from "./pdf.ts";
 import { loadEnvFile } from "./review.ts";
-import { R2Storage, R2_ENV_HELP, r2ConfigFromEnv } from "./storage.ts";
+import { storageFromEnv } from "./storage.ts";
 import type { Storage } from "./storage.ts";
 
 /** Analyze one queued document from the bucket. Never throws for a bad file; it is recorded as failed. */
@@ -101,14 +101,14 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   } catch {
     // No .env file; the variables may be set in the environment.
   }
-  const config = r2ConfigFromEnv();
-  if (!config) {
-    console.error(`R2 is not configured. ${R2_ENV_HELP}`);
+  const choice = storageFromEnv();
+  if (!choice.storage) {
+    console.error(choice.problem);
     process.exit(2);
   }
   const controller = new AbortController();
   process.on("SIGINT", () => controller.abort());
   process.on("SIGTERM", () => controller.abort());
-  console.log("Worker watching the bucket for PDFs to analyze. Ctrl+C to stop.");
-  await runWorker(new R2Storage(config), { signal: controller.signal });
+  console.log(`Worker watching ${choice.label} for PDFs to analyze. Ctrl+C to stop.`);
+  await runWorker(choice.storage, { signal: controller.signal });
 }
