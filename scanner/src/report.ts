@@ -1,6 +1,7 @@
 import type { Comparison } from "./compare.ts";
 import { PDF_HINT_LABELS, structureLabel } from "./pdf.ts";
-import type { Finding, Impact, PdfHint, PdfResult, ScanReview, ScanSummary } from "./types.ts";
+import { USE_LABELS } from "./triage.ts";
+import type { Finding, Impact, PdfHint, PdfResult, PdfUse, ScanReview, ScanSummary } from "./types.ts";
 
 export function escapeHtml(s: string): string {
   return s
@@ -79,13 +80,17 @@ export interface PdfTotals {
   pages: number;
   byHint: Partial<Record<PdfHint, number>>;
   archiveCandidates: number;
+  /** Counts by ADA-exception hint. Empty for scans saved before it existed. */
+  byUse: Partial<Record<PdfUse, number>>;
 }
 
 export function pdfTotals(s: ScanSummary): PdfTotals {
   const byHint: Partial<Record<PdfHint, number>> = {};
   let pages = 0;
   let archiveCandidates = 0;
+  const byUse: Partial<Record<PdfUse, number>> = {};
   for (const p of s.pdfs) {
+    if (p.use) byUse[p.use] = (byUse[p.use] ?? 0) + 1;
     byHint[p.hint] = (byHint[p.hint] ?? 0) + 1;
     pages += p.pages ?? 0;
     if (p.archiveCandidate) archiveCandidates++;
@@ -97,7 +102,17 @@ export function pdfTotals(s: ScanSummary): PdfTotals {
     pages,
     byHint,
     archiveCandidates,
+    byUse,
   };
+}
+
+function useLine(byUse: Partial<Record<PdfUse, number>>, complianceDate: string): string {
+  const n = (u: PdfUse) => byUse[u] ?? 0;
+  return (
+    `Against the compliance date of ${complianceDate}: ${n("in-use")} likely still in use (fix these first), ` +
+    `${n("pre-deadline")} dated before it and not linked from a service page (possible archive candidates), ` +
+    `${n("after-deadline")} dated after it, ${n("unknown")} with no usable date. These are hints, not legal conclusions.`
+  );
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -166,7 +181,7 @@ function summaryHtml(s: ScanSummary): string {
         (Object.entries(t.byHint)
           .map(([hint, n]) => `${n} ${PDF_HINT_LABELS[hint as PdfHint].toLowerCase()}`)
           .join("; ") || "") +
-        (t.archiveCandidates ? `. ${plural(t.archiveCandidates, "file")} not modified in 3 years (possible archive candidates).` : ".") +
+        (s.complianceDate ? `. ${useLine(t.byUse, s.complianceDate)}` : t.archiveCandidates ? `. ${plural(t.archiveCandidates, "file")} not modified in 3 years (possible archive candidates).` : ".") +
         (t.notAnalyzed > 0 ? ` ${t.notAnalyzed} not analyzed (over the limit).` : "")
       : `${plural(t.found, "PDF")} found, not tested.`;
 
@@ -207,7 +222,11 @@ function vendorHtml(template: Finding[]): string {
 
 function pdfRow(p: PdfResult): string {
   const triage = escapeHtml(PDF_HINT_LABELS[p.hint]) + (p.note ? ` (${escapeHtml(p.note)})` : "");
-  const old = p.archiveCandidate ? "Possible archive candidate" : "";
+  const old = p.use
+    ? `${USE_LABELS[p.use]}${p.useReason ? ` (${p.useReason})` : ""}`
+    : p.archiveCandidate
+      ? "Possible archive candidate"
+      : "";
   return `<tr>
     <th scope="row"><a href="${escapeHtml(p.url)}">${escapeHtml(p.url)}</a></th>
     <td>${p.pages ?? ""}</td>
@@ -234,13 +253,13 @@ function pdfsHtml(s: ScanSummary): string {
   const rest = s.pdfLinks.filter((u) => !analyzed.has(u));
   return `
 <h2>PDF inventory</h2>
-<p>First-pass triage from each file's structure. These are hints only. A person decides whether each file should be archived, removed, turned into a web page, or fixed, and the archive exception depends on more than a file's age. A tagged file still needs a manual check, because no tool can prove a PDF is accessible.</p>
+<p>First-pass triage from each file's structure. These are hints only. A person decides whether each file should be archived, removed, turned into a web page, or fixed, and the archive exception depends on more than a file's date: it does not apply to files still used to apply for or reach a service. A tagged file still needs a manual check, because no tool can prove a PDF is accessible.</p>
 <div class="scroll">
 <table>
   <caption>PDFs analyzed</caption>
   <thead><tr>
     <th scope="col">File</th><th scope="col">Pages</th><th scope="col">Size</th><th scope="col">Has text</th><th scope="col">Tagged</th>
-    <th scope="col">Title</th><th scope="col">Language</th><th scope="col">Modified</th><th scope="col">Structure</th><th scope="col">Triage hint</th><th scope="col">Age</th>
+    <th scope="col">Title</th><th scope="col">Language</th><th scope="col">Modified</th><th scope="col">Structure</th><th scope="col">Triage hint</th><th scope="col">Archive hint</th>
   </tr></thead>
   <tbody>${s.pdfs.map(pdfRow).join("")}</tbody>
 </table>
