@@ -56,6 +56,7 @@ export async function processOne(
         hasText: result.hasText ?? false,
         textSample: result.textSample ?? "",
         structure: result.structure!,
+        ...(result.form ? { form: result.form } : {}),
         modified: result.modified ?? null,
         archiveCandidate: result.archiveCandidate ?? false,
       };

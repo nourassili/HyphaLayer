@@ -87,6 +87,32 @@ The ADA rule can exempt PDFs posted before the compliance date, but not if peopl
 
 These are hints, not legal conclusions. A file's modified date is not the date it was posted, metadata is often missing or wrong, and a link from a service page is judged from the page address, not the page's meaning. A person, and ideally counsel, decides.
 
+### Forms (fillable PDFs)
+
+PDFs with an AcroForm get a `form` summary: field count, the first 60 fields (kind, name, page, tooltip, required flag; a radio group is one field) and a list of issues. Checked:
+
+- fields with no tooltip (/TU) or button caption (WCAG 1.3.1, 3.3.2, 4.1.2)
+- the file is untagged, or tagged with no Form elements in the structure tree (1.3.1, 4.1.2)
+- pages with fields whose tab order is not "use document structure" (2.4.3)
+- text says "required" but no field has the required flag (3.3.2)
+- XFA (dynamic) forms (4.1.2)
+- a file that looks like a form (name or opening text) but has no fields: raised as a question, not a failure
+
+A form with unlabeled fields in a file that is in use is rated critical in the worklist; other form problems on such a file are at least serious. Not checked: whether tooltips are meaningful, whether the tab order matches the visual order, field help text, error handling, or whether a field's tag really sits in the right place. Encrypted files are not read. Web forms are a separate check.
+
+### Forms (web)
+
+Every `<form>`, and every group of fields with a button that is not inside a `<form>`, gets a `forms` entry on its page: the fields (name, kind, label and where the label came from, required, group), whether it looks multi-step, and a list of issues. Embedded form, survey, booking and payment tools (Typeform, JotForm, Google Forms, Paymentus and similar, matched by host) are listed as a form with no fields. axe still reports controls with no name at all; the form check adds only what axe does not:
+
+- radio or checkbox groups with no `fieldset`/`legend` or named `role=group` (1.3.1, 3.3.2)
+- fields whose only name is a placeholder (3.3.2, 1.3.1)
+- fields that look required (asterisk or the word "required") with no `required`/`aria-required` (3.3.2, 4.1.2)
+- personal-data fields (name, email, phone, address, birth date, card number...) with no `autocomplete` (1.3.5)
+- visible error messages, or `aria-invalid` fields, not tied to a field with `aria-describedby`/`aria-errormessage` (3.3.1, 4.1.3)
+- a form with several fields and no submit button (2.1.1); controls with a positive `tabindex` (2.4.3)
+
+Only flagged, never passed or failed: a CAPTCHA (1.1.1, 3.3.8), an embedded form tool whose fields cannot be seen (ask the vendor for a VPAT), multi-step forms (errors, progress and focus between steps), and file uploads (keyboard use, drag-and-drop alternative). These become worklist items worded "check by hand" that stay open until a person marks them verified; a re-check can say they are gone but never that they work. Error handling can only be judged from messages on the page at scan time; messages that appear after a failed submit have to be tested by hand. Items for the same form on several pages are one item.
+
 ## Limitations
 
 - **Only scan sites you are allowed to scan.** The crawler obeys `robots.txt` (Allow, Disallow, wildcards and `Crawl-delay`) and identifies itself as `MyceliaCheckScanner`. Pages and PDFs it disallows are skipped and listed in the report. If `robots.txt` returns a server error or cannot be reached, the site is left alone. A missing `robots.txt` (404) allows everything. `--ignore-robots` turns this off, for sites you own or have permission to scan. Keep `--delay-ms` polite.

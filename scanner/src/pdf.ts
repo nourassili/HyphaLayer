@@ -1,7 +1,8 @@
 import { errors } from "playwright";
 import type { APIRequestContext } from "playwright";
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFRef, PDFString, PDFHexString } from "pdf-lib";
-import type { DocFailure, PdfHint, PdfResult, PdfStructure } from "./types.ts";
+import { readPdfForm } from "./pdfForms.ts";
+import type { DocFailure, FormSummary, PdfHint, PdfResult, PdfStructure } from "./types.ts";
 
 /** Files larger than this are listed but not downloaded. */
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
@@ -35,6 +36,8 @@ export interface PdfAnalysis {
   /** Text from the first pages, capped. Empty when there is none. */
   textSample: string;
   structure: PdfStructure;
+  /** Fillable fields and what is wrong with them. Undefined when there is no form or it could not be read. */
+  form?: FormSummary;
   encrypted: boolean;
   /** ISO date from the PDF's own modification date, if present. */
   modified: string | null;
@@ -46,6 +49,25 @@ function safe<T>(fn: () => T): T | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * False for strings that are clearly not text: control characters, the replacement character, or mostly
+ * Latin-1 symbols and accented letters (what encrypted bytes look like when read as PDFDocEncoding).
+ * Real titles in any script pass, including ones with a few accents.
+ */
+export function looksLikeText(s: string): boolean {
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ufffd]/.test(s)) return false;
+  const chars = [...s.replace(/\s+/g, "")];
+  if (chars.length === 0) return false;
+  const latin1 = chars.filter((c) => c >= "\u00a0" && c <= "\u00ff").length;
+  return latin1 / chars.length <= 0.3;
+}
+
+/** Title or language as text, or null when it is missing or garbage. */
+function cleanText(value: string | null | undefined): string | null {
+  const text = value?.trim();
+  return text && looksLikeText(text) ? text : null;
 }
 
 function decodeText(value: unknown): string | null {
@@ -120,7 +142,7 @@ function textOf(doc: PDFDocument, value: unknown): string | null {
 }
 
 /** Read structure facts from the document catalog and sample the text of the first pages. */
-export async function analyzePdf(bytes: Uint8Array): Promise<PdfAnalysis> {
+export async function analyzePdf(bytes: Uint8Array, opts: { name?: string } = {}): Promise<PdfAnalysis> {
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false, throwOnInvalidObject: false });
 
   const catalog = doc.catalog;
@@ -134,16 +156,21 @@ export async function analyzePdf(bytes: Uint8Array): Promise<PdfAnalysis> {
   const title = safe(() => doc.getTitle()?.trim() || null);
 
   const encrypted = doc.isEncrypted;
+  // In an encrypted file the title and language are encrypted bytes too; reading them gives garbage.
   const sampled = encrypted ? { hasText: false, sample: "" } : await sampleText(bytes);
+
+  const tagged = marked && hasStructTree;
+  const form = encrypted ? undefined : readPdfForm(doc, { tagged, textSample: sampled.sample, name: opts.name });
 
   return {
     pages: doc.getPageCount(),
-    tagged: marked && hasStructTree,
-    title: title ?? null,
-    lang: lang ?? null,
+    tagged,
+    title: encrypted ? null : cleanText(title),
+    lang: encrypted ? null : cleanText(lang),
     hasText: sampled.hasText,
     textSample: sampled.sample,
     structure: encrypted ? emptyStructure() : readStructure(doc),
+    ...(form ? { form } : {}),
     encrypted,
     modified: modified && !Number.isNaN(modified.getTime()) ? modified.toISOString() : null,
   };
@@ -313,7 +340,7 @@ export async function analyzeFetched(
 ): Promise<PdfResult> {
   const timeout = opts.timeoutMs ?? 30_000;
   try {
-    const analysis = await withTimeout(analyzePdf(bytes), timeout);
+    const analysis = await withTimeout(analyzePdf(bytes, { name: url }), timeout);
     const modified = analysis.modified ?? lastModified;
     return {
       url,
@@ -326,6 +353,7 @@ export async function analyzeFetched(
       hasText: analysis.hasText,
       textSample: analysis.textSample,
       structure: analysis.structure,
+      ...(analysis.form ? { form: analysis.form } : {}),
       modified,
       archiveCandidate: isOld(modified, opts.now),
     };

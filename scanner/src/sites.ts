@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { Storage } from "./storage.ts";
-import type { ScanSummary } from "./types.ts";
+import type { PageResult, ScanSummary } from "./types.ts";
 
 /** Pointer to the one site the app is working on. Older scans stay reachable by their share link. */
 export const LATEST_KEY = "sites/latest";
@@ -19,26 +19,63 @@ export interface SiteRecord {
 export const siteKey = (id: string) => `sites/${id}.json`;
 export const sharePointer = (token: string) => `shares/${token}`;
 
+const MAX_LINK_HOSTS = 30;
+const MAX_FORM_FIELDS = 60;
+
+/** Hosts of the page's links that leave its own host, e.g. a payment processor. Capped. */
+export function linkHostsOf(page: Pick<PageResult, "url" | "links" | "linkHosts">): string[] {
+  if (page.linkHosts) return page.linkHosts;
+  let own = "";
+  try {
+    own = new URL(page.url).hostname;
+  } catch {
+    return [];
+  }
+  const hosts = new Set<string>();
+  for (const link of page.links ?? []) {
+    try {
+      const u = new URL(link.href ?? "", page.url);
+      if ((u.protocol === "http:" || u.protocol === "https:") && u.hostname !== own) hosts.add(u.hostname.toLowerCase());
+    } catch {
+      // not a link we can read
+    }
+    if (hosts.size >= MAX_LINK_HOSTS) break;
+  }
+  return [...hosts].sort();
+}
+
 /**
  * A copy of the scan small enough to keep and render.
- * Page text, image lists and PDF text samples stay off this record.
+ * Page text, image lists, the accessibility tree and PDF text samples stay off this record.
+ * What the accessibility report needs stays: page size, media, the screenshot key and off-site link hosts.
+ * Finding examples (with their element boxes) are kept in `findings`, so page violations are dropped.
  * PDF text used for a suggestion lives on the document record instead.
  */
 export function forReport(summary: ScanSummary): ScanSummary {
   return {
     ...summary,
     evidenceDir: undefined,
-    pages: summary.pages.map((p) => ({
-      url: p.url,
-      title: p.title,
-      lang: p.lang,
-      platform: p.platform,
-      pdfLinks: p.pdfLinks,
-      violations: [],
-    })),
+    pages: summary.pages.map((p) => {
+      const page: PageResult = {
+        url: p.url,
+        title: p.title,
+        lang: p.lang,
+        platform: p.platform,
+        pdfLinks: p.pdfLinks,
+        violations: [],
+      };
+      if (p.screenshotKey) page.screenshotKey = p.screenshotKey;
+      if (p.pageSize) page.pageSize = p.pageSize;
+      if (p.media?.length) page.media = p.media;
+      if (p.forms?.length) page.forms = p.forms.map((f) => ({ ...f, fields: f.fields.slice(0, MAX_FORM_FIELDS) }));
+      const hosts = linkHostsOf(p);
+      if (hosts.length) page.linkHosts = hosts;
+      return page;
+    }),
     pdfs: summary.pdfs.map((p) => {
       const copy = { ...p };
       delete copy.textSample;
+      if (copy.form && copy.form.fields.length > 60) copy.form = { ...copy.form, fields: copy.form.fields.slice(0, 60), fieldsTruncated: true };
       return copy;
     }),
   };

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Contact the clerk</title>
+</head>
+<body>
+  <main>
+    <h1>Contact the clerk</h1>
+    <form action="/contact/send" method="post" aria-label="Contact the clerk">
+      <p>Fields marked (required) must be filled in.</p>
+      <p>
+        <label for="name">Full name (required)</label>
+        <input type="text" id="name" name="name" required autocomplete="name">
+      </p>
+      <p>
+        <label for="email">Email (required)</label>
+        <input type="email" id="email" name="email" required autocomplete="email" aria-invalid="true" aria-describedby="email-hint">
+        <span id="email-hint" class="error">Enter an address like name@example.com.</span>
+      </p>
+      <p>
+        <label for="phone">Phone</label>
+        <input type="tel" id="phone" name="phone" autocomplete="tel">
+      </p>
+      <p>
+        <label for="state">State</label>
+        <select id="state" name="state" autocomplete="address-level1"><option>Ohio</option><option>Texas</option></select>
+      </p>
+      <fieldset>
+        <legend>How should we reply?</legend>
+        <input type="radio" name="reply" id="r-mail" value="mail"> <label for="r-mail">Mail</label>
+        <input type="radio" name="reply" id="r-email" value="email"> <label for="r-email">Email</label>
+      </fieldset>
+      <fieldset>
+        <legend>Topics</legend>
+        <input type="checkbox" name="topic" id="t1" value="a"> <label for="t1">Permits</label>
+        <input type="checkbox" name="topic" id="t2" value="b"> <label for="t2">Records</label>
+        <input type="checkbox" name="topic" id="t3" value="c"> <label for="t3">Other</label>
+      </fieldset>
+      <p>
+        <label for="msg">Message (required)</label>
+        <textarea id="msg" name="msg" required></textarea>
+      </p>
+      <button type="submit">Send message</button>
+    </form>
+  </main>
+</body>
+</html>

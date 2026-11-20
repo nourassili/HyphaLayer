@@ -93,12 +93,19 @@ export function groupFindings(pages: PageResult[]): Finding[] {
           instances: 0,
           examples: [],
           scope: "page",
+          ...(v.frameOrigin ? { frameOrigin: v.frameOrigin } : {}),
         };
         byKey.set(key, finding);
       }
       finding.instances++;
       if (finding.examples.length < MAX_EXAMPLES) {
-        finding.examples.push({ page: page.url, target: normalizeTarget(v.target), html: v.html });
+        finding.examples.push({
+          page: page.url,
+          target: normalizeTarget(v.target),
+          html: v.html,
+          ...(v.box ? { box: v.box } : {}),
+          ...(v.frameOrigin ? { frameOrigin: v.frameOrigin } : {}),
+        });
       }
       if (!finding.pages.includes(page.url)) finding.pages.push(page.url);
     }

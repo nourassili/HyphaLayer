@@ -4,8 +4,8 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { request as playwrightRequest, type APIRequestContext } from "playwright";
 import { classifyLink, isPossibleDocument, probeKind, registrableDomain } from "../src/crawl.ts";
-import { AnalysisTimeout, analyzeFetched, analyzePdf, inspectPdf, isOld, triage, withTimeout } from "../src/pdf.ts";
-import { makePdf, textPdf } from "./pdf-fixtures.ts";
+import { AnalysisTimeout, analyzeFetched, analyzePdf, inspectPdf, isOld, looksLikeText, triage, withTimeout } from "../src/pdf.ts";
+import { encryptedPdf, makePdf, textPdf } from "./pdf-fixtures.ts";
 
 let server: Server;
 let base: string;
@@ -209,4 +209,23 @@ test("withTimeout rejects with AnalysisTimeout, and only analysis timeouts becom
   const bad = await analyzeFetched("https://example.test/b.pdf", new TextEncoder().encode("%PDF-1.7\nnope"), null);
   assert.equal(bad.failure?.stage, "analyze");
   assert.equal(bad.failure?.code, "PARSE_ERROR");
+});
+
+test("an encrypted PDF reports no title or language instead of encrypted bytes", async () => {
+  const a = await analyzePdf(await encryptedPdf());
+  assert.equal(a.encrypted, true);
+  assert.equal(a.title, null);
+  assert.equal(a.lang, null);
+  assert.equal(triage(a), "encrypted");
+});
+
+test("a title that is clearly not text is dropped, real titles in any script are kept", async () => {
+  assert.equal(looksLikeText("n3\u00b8\u00ecm\u00de"), false);
+  assert.equal(looksLikeText("abc\u0001"), false);
+  assert.equal(looksLikeText("Procès-verbal de la réunion"), true);
+  assert.equal(looksLikeText("市議会の議事録"), true);
+  assert.equal(looksLikeText("Agenda"), true);
+  const a = await analyzePdf(await textPdf({ tagged: true, title: "n3\u00b8\u00ecm\u00de", lang: "en" }));
+  assert.equal(a.title, null);
+  assert.equal(a.lang, "en");
 });
