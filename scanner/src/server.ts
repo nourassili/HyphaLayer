@@ -21,6 +21,8 @@ import { request as playwrightRequest } from "playwright";
 import type { DocStatus, DocumentDetail, DocumentRow } from "./contract.ts";
 import { pageHtml, webAsset } from "./server-page.ts";
 import { rescanDocument } from "./workflow.ts";
+import { afterScanSaved, getReport, patchReportItem, recheckReportItem, reportCsv } from "./reportApi.ts";
+import { readShot, screenshotSaver } from "./shots.ts";
 import { complianceDateFor, DEFAULT_COMPLIANCE_DATE } from "./triage.ts";
 import type { Impact, PdfHint, PdfUse, ScanSummary } from "./types.ts";
 
@@ -386,6 +388,48 @@ export function createApp(opts: AppOptions) {
 
       if (req.method === "GET" && path === "/api/session") return send(res, 200, ok({ signedIn: true }));
 
+      if (path === "/api/report" || path.startsWith("/api/report/") || path.startsWith("/api/shots/")) {
+        const storage = opts.storage;
+        if (!storage) return send(res, 503, fail("STORAGE_NOT_CONFIGURED", opts.storageProblem ?? "Document storage is not set up."));
+
+        if (req.method === "GET" && path === "/api/report") {
+          const r = await getReport(storage);
+          return send(res, r.status, r.body);
+        }
+        if (req.method === "GET" && path === "/api/report/export.csv") {
+          const r = await reportCsv(storage);
+          if ("csv" in r) {
+            res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${r.filename}"`, "Cache-Control": "no-store" });
+            res.end(r.csv);
+            return;
+          }
+          return send(res, r.status, r.body);
+        }
+        const item = /^\/api\/report\/items\/([a-f0-9]{16})(\/recheck)?$/.exec(path);
+        if (item && req.method === "PATCH" && !item[2]) {
+          const r = await patchReportItem(storage, item[1], await readJson(req));
+          return send(res, r.status, r.body);
+        }
+        if (item && req.method === "POST" && item[2]) {
+          const fetcher = await (opts.openFetcher ?? defaultFetcher)();
+          try {
+            const r = await recheckReportItem(storage, item[1], { fetchOne: fetcher.fetchOne });
+            return send(res, r.status, r.body);
+          } finally {
+            await fetcher.close();
+          }
+        }
+        const shot = /^\/api\/shots\/(.+)$/.exec(path);
+        if (req.method === "GET" && shot) {
+          const found = await readShot(storage, decodeURIComponent(shot[1]));
+          if (!found) return send(res, 404, fail("FILE_NOT_FOUND", "That screenshot is not saved."));
+          res.writeHead(200, { "Content-Type": found.contentType, "Cache-Control": "private, max-age=3600" });
+          res.end(Buffer.from(found.bytes));
+          return;
+        }
+        return send(res, 404, fail("NOT_FOUND", "No such page."));
+      }
+
       if (req.method === "POST" && path === "/api/scans") {
         const body = (await readJson(req)) as { url?: unknown; maxPages?: unknown; maxPdfs?: unknown; timeLimitMinutes?: unknown; population?: unknown };
         let start: URL;
@@ -430,6 +474,7 @@ export function createApp(opts: AppOptions) {
           timeLimitMs: minutes * 60_000,
           signal: controller.signal,
           complianceDate,
+          onScreenshot: opts.storage ? screenshotSaver(opts.storage, id) : undefined,
           onProgress: (progress) => {
             if (running0.status === "running") running0.progress = progress;
           },
@@ -438,8 +483,14 @@ export function createApp(opts: AppOptions) {
             let shareToken: string | undefined;
             if (opts.storage) {
               try {
+                const previous = await readLatestSite(opts.storage);
                 const saved = await saveSite(opts.storage, { id, startUrl: start.href, startedAt: running0.status === "running" ? running0.startedAt : new Date().toISOString(), summary });
                 shareToken = saved.shareToken;
+                try {
+                  await afterScanSaved(opts.storage, previous, saved);
+                } catch (err) {
+                  console.error("Could not update the report items:", err instanceof Error ? err.message : err);
+                }
               } catch (err) {
                 console.error("Could not save the site:", err instanceof Error ? err.message : err);
               }

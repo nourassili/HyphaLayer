@@ -16,11 +16,11 @@ const clock = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return Mat
 /* ---------- Words the page uses ---------- */
 const STAGES = ["decide", "fix", "progress", "verify", "done"];
 const STAGE = {
-  decide: { name: "To decide", hint: "Choose fix, archive, keep or replace." },
-  fix: { name: "To fix", hint: "Give each file an owner." },
-  progress: { name: "In progress", hint: "Someone is working on it." },
-  verify: { name: "To verify", hint: "Re-scan it, then confirm." },
-  done: { name: "Done", hint: "Verified, archived or kept." },
+  decide: { name: "To decide" },
+  fix: { name: "To fix" },
+  progress: { name: "In progress" },
+  verify: { name: "To verify" },
+  done: { name: "Done" },
 };
 const STAGE_HELP = {
   all: "Every PDF from the site you scanned, whatever its stage.",
@@ -52,16 +52,13 @@ const badge = (stage) => `<span class="badge" data-stage="${stage}"><i></i>${esc
 
 /* ---------- State ---------- */
 const state = {
-  view: "dashboard",
+  view: "report",
   hasSite: false,
-  dash: null,
   stage: "decide",
   status: "",
   q: "",
   page: 1,
-  share: null,
   crawlPdfs: [],
-  todo: [],
   openDoc: null,
 };
 let queueTimer = null;
@@ -112,7 +109,7 @@ function errorBlock(error, retryId) {
 const withSite = (path) => path + (path.includes("?") ? "&" : "?") + "site=current";
 
 /* ---------- Views ---------- */
-const VIEWS = ["dashboard", "queue", "scan"];
+const VIEWS = ["report", "queue", "scan"];
 $("queue").tabIndex = -1;
 
 function go(view, opts) {
@@ -125,9 +122,10 @@ function go(view, opts) {
     $("view-" + v).hidden = !on;
   });
   if (opts.stage !== undefined) { state.stage = opts.stage; state.status = opts.status || ""; state.q = ""; $("search").value = ""; state.page = 1; }
+  document.body.dataset.view = view;
   if (location.hash !== "#" + view) history.replaceState(null, "", "#" + view);
   clearTimeout(queueTimer);
-  if (view === "dashboard") loadDashboard();
+  if (view === "report") loadReport();
   if (view === "queue") loadQueue();
   if (opts.focus) $("main").focus();
 }
@@ -135,15 +133,16 @@ function go(view, opts) {
 VIEWS.forEach((v, i) => {
   $("tab-" + v).addEventListener("click", () => go(v));
   $("tab-" + v).addEventListener("keydown", (e) => {
-    const to = { ArrowRight: (i + 1) % 3, ArrowLeft: (i + 2) % 3, Home: 0, End: 2 }[e.key];
+    const n = VIEWS.length;
+    const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[e.key];
     if (to !== undefined) { e.preventDefault(); go(VIEWS[to]); $("tab-" + VIEWS[to]).focus(); }
   });
 });
 
-/* One request feeds the dashboard, the tab count and the queue's stage chips. */
+/* One request feeds the tab count and the queue's stage chips. */
 async function fetchDash() {
   const res = await api(withSite("/api/documents/dashboard"));
-  if (res.ok) { state.dash = res.data; paintChrome(res.data); }
+  if (res.ok) paintChrome(res.data);
   return res;
 }
 
@@ -155,98 +154,455 @@ function paintChrome(d) {
   const scope = $("scope");
   if (d.site) {
     scope.hidden = false;
-    scope.innerHTML = `Reviewing PDFs from <b>${esc(hostOf(d.site.startUrl))}</b>.`;
+    scope.innerHTML = `Reviewing <b>${esc(hostOf(d.site.startUrl))}</b>.`;
   } else {
     scope.hidden = true;
   }
 }
 
-/* ---------- Dashboard ---------- */
-async function loadDashboard() {
-  const box = $("dash");
-  const res = await fetchDash();
-  if (!res.ok) { box.innerHTML = errorBlock(res.error, "retry-dash"); $("retry-dash")?.addEventListener("click", loadDashboard); return; }
-  const d = res.data;
+/* ---------- Accessibility report ---------- */
+/* One worklist across web pages, PDFs and media, from GET /api/report (ReportView in src/contract.ts).
+   The list is on the left, the selected item on the right. Rank comes only from severity. */
+const ITEM_STATUS = { open: "To do", in_progress: "In progress", waiting_client: "Waiting on client", fixed: "Fixed, needs re-check", verified: "Verified", excluded: "Not counted" }; // ITEM_STATUS_LABELS
+const USED_FOR = { payments: "Payments", applications: "Applications and forms", meetings: "Meetings and records", contact: "Contact and requests", general: "General information" }; // USED_FOR_LABELS
+const KINDS = [["all", "All"], ["web", "Web"], ["form", "Forms"], ["pdf", "PDFs"], ["media", "Media"]];
+const KIND_NAME = { web: "Web", form: "Form", pdf: "PDF", media: "Media" };
+const STATUS_FILTERS = [["any", "Any status"], ["open", "To do"], ["in_progress", "In progress"], ["waiting_client", "Waiting on client"], ["fixed", "Fixed"], ["verified", "Verified"]];
+const OWNER = { content: "Site content", template: "Site template, shared by many pages", "third-party": "Third party, outside the site owner's control" };
+const PDF_USE = { "in-use": "likely still in use", "pre-deadline": "dated before the compliance date", "after-deadline": "dated after the compliance date", unknown: "date unknown" };
+const CAPTIONS = { present: "Captions found", none: "No captions", unknown: "Captions unknown, check by hand" };
+const ITEM_DONE = {
+  in_progress: "Started. It is in progress.",
+  waiting_client: "Marked as waiting on the client.",
+  fixed: "Marked fixed. Re-check it once the change is live.",
+  excluded: "Marked not counted. It no longer counts in the totals.",
+  open: "Reopened. It is back on the to-do list.",
+};
+const REPORT_PER_PAGE = 6;
+const rp = { data: null, kind: "all", status: "any", usedFor: "", q: "", page: 1, selected: null };
 
-  if (d.total === 0) {
-    const found = state.crawlPdfs.length;
-    box.innerHTML = d.site
-      ? `<div class="hero"><h2>The site is scanned. No PDFs are saved yet.</h2>
-          <p>${found ? `The scan found ${plural(found, "PDF")}. Save them to start reviewing.` : "Save the PDFs a scan finds, and each one becomes a file to review."}</p></div>
-         <div class="row"><button class="btn" type="button" data-go="scan">${found ? "Save PDFs from the scan" : "Open the scan"}</button></div>`
-      : `<div class="hero"><h2>Start by scanning your website.</h2>
-          <p>The scan checks your pages, finds the PDFs they link to, and sets up a review queue. Each PDF moves from decision to fix to verified, and every step is dated.</p></div>
-         <div class="row"><button class="btn" type="button" data-go="scan">Scan a website</button></div>`;
+const notCounted = (i) => i.owner === "third-party" || i.status === "excluded";
+const findItem = (id) => rp.data && rp.data.items.find((i) => i.id === id);
+const pathOf = (u) => {
+  try { const x = new URL(u); return x.host === hostOf(rp.data.site.startUrl) ? x.pathname : x.host + (x.pathname === "/" ? "" : x.pathname); } catch { return u; }
+};
+const countWord = (i) => plural(i.count, { web: "element", form: "field", pdf: "file", media: "embed" }[i.kind]);
+
+const hasForms = (i) => !!(i.forms && i.forms.length);
+const inKind = (i, k) => k === "all" || (k === "form" ? hasForms(i) : i.kind === k);
+const formFieldCount = (i) => (i.forms || []).reduce((n, f) => n + f.fieldCount, 0);
+/** One line under a worklist row or the detail title. */
+function metaParts(i, withWcag) {
+  let parts;
+  if (i.kind === "form") parts = ["Form", plural(formFieldCount(i), "field"), i.pages[0] ? pathOf(i.pages[0]) : ""];
+  else if (i.kind === "pdf" && hasForms(i)) parts = ["PDF", "form", plural(formFieldCount(i), "field")];
+  else parts = [KIND_NAME[i.kind], countWord(i), plural(i.pages.length, "page"), i.pages[0] && !withWcag ? pathOf(i.pages[0]) : ""];
+  if (withWcag && i.wcag.length) parts.push("WCAG " + i.wcag.join(", "));
+  return parts.filter(Boolean);
+}
+
+function matches(i, skip) {
+  if (skip !== "kind" && !inKind(i, rp.kind)) return false;
+  if (skip !== "status" && rp.status !== "any" && i.status !== rp.status) return false;
+  if (rp.usedFor && !i.usedFor.includes(rp.usedFor)) return false;
+  if (rp.q) {
+    const q = rp.q.toLowerCase();
+    if (!i.title.toLowerCase().includes(q) && !i.pages.some((p) => p.toLowerCase().includes(q))) return false;
+  }
+  return true;
+}
+const byRank = (a, b) => a.rank.localeCompare(b.rank) || b.count - a.count || a.title.localeCompare(b.title);
+/** Filtered and sorted: counted items first, then the ones outside the site owner's control. */
+function reportRows() {
+  const list = rp.data.items.filter((i) => matches(i)).sort(byRank);
+  return [...list.filter((i) => !notCounted(i)), ...list.filter(notCounted)];
+}
+
+async function loadReport() {
+  const box = $("rp");
+  if (!rp.data) box.innerHTML = `<p class="lede">Loading the report.</p>`;
+  const res = await api("/api/report");
+  if (!res.ok) {
+    rp.data = null;
+    box.innerHTML = res.error.code === "NO_SITE"
+      ? `<div class="view-head"><h2>Accessibility review</h2></div>
+         <div class="empty"><h3>No website has been scanned yet</h3>
+           <p>The report is built from the last saved scan. Scan a website, and the problems on its pages, PDFs and media show up here as one worklist.</p>
+           <button class="btn" type="button" data-go="scan">Scan a website</button></div>`
+      : `<div class="view-head"><h2>Accessibility review</h2></div>${errorBlock(res.error, "retry-report")}`;
+    $("retry-report")?.addEventListener("click", loadReport);
     return;
   }
+  rp.data = res.data;
+  if (!findItem(rp.selected)) rp.selected = (reportRows()[0] || rp.data.items[0] || {}).id || null;
+  paintReport();
+}
 
-  const s = d.byStage;
-  const open = d.total - s.done;
-  const site = d.site;
-  const when = site ? dateLong(site.complianceDate) : "";
-  let headline;
-  if (open === 0) headline = `All ${plural(d.total, "file")} ${d.total === 1 ? "is" : "are"} done.`;
-  else if (site && site.daysLeft < 0) headline = `${plural(open, "file")} still ${open === 1 ? "needs" : "need"} work. The date was ${when}.`;
-  else if (site) headline = `${plural(open, "file")} to finish before ${when}.`;
-  else headline = `${plural(open, "file")} still ${open === 1 ? "needs" : "need"} work.`;
+function paintReport() {
+  const d = rp.data, site = d.site;
+  const facts = [hostOf(site.startUrl), site.platform, `Compliance date ${dateLong(site.complianceDate)}`, `Scanned ${dateShort(site.scannedAt)}`].filter(Boolean);
+  $("rp").innerHTML =
+    `<div class="rp-head">
+       <div class="view-head"><h2>Accessibility review</h2><p class="lede">${facts.map(esc).join(" · ")}</p></div>
+       <div class="row"><a class="btn quiet" href="/api/report/export.csv">Download worklist (CSV)</a><button class="btn quiet" type="button" data-go="scan">Run a new scan</button></div>
+     </div>
+     <ul class="rp-stats" id="rp-stats" aria-label="Scan overview"></ul>
+     ${coverageHtml(d.coverage)}
+     <section class="rp-list" aria-labelledby="rp-list-h">
+         <div class="rp-list-head">
+           <h3 id="rp-list-h">Worklist</h3>
+           <p class="help">One row per thing to do, so a fix that covers 127 elements is one row. Ranked by severity only.</p>
+           <dl class="rp-legend" aria-label="What the ranks mean">
+             <div><dt class="p1">P1 · Critical</dt><dd>Stops some people from using it at all.</dd></div>
+             <div><dt>P2 · Serious</dt><dd>A major barrier. Many people hit it.</dd></div>
+             <div><dt>P3 · Moderate</dt><dd>Makes it harder. There is a workaround.</dd></div>
+             <div><dt>P4 · Minor</dt><dd>Small annoyance, or a file to archive.</dd></div>
+           </dl>
+           <p class="help rp-legend-note">Web ranks come from the scanner's severity. PDFs have none, so we set theirs from the file's problem and whether people still use it.</p>
+           <div class="rp-tabs" role="tablist" aria-label="Kind of item">${KINDS.map(([k, label]) =>
+             `<button type="button" role="tab" class="rp-tab" id="rp-tab-${k}" data-rp-kind="${k}" aria-controls="rp-table">${esc(label)} <b>${d.items.filter((i) => inKind(i, k)).length}</b></button>`).join("")}</div>
+           <div class="rp-filters" role="group" aria-labelledby="rp-status-l"><span class="label" id="rp-status-l">Status</span>${STATUS_FILTERS.map(([k, label]) =>
+             `<button type="button" class="rp-filter" data-rp-status="${k}">${esc(label)} <b></b></button>`).join("")}</div>
+           <div class="rp-tools">
+             <div class="field"><label for="rp-used">Used for</label>
+               <select id="rp-used" aria-describedby="rp-used-help"><option value="">Any use</option>${Object.entries(USED_FOR).map(([k, v]) => `<option value="${k}"${rp.usedFor === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>
+               <span class="help" id="rp-used-help">Filters the list. It never changes the rank.</span></div>
+             <div class="field"><label for="rp-q">Find an item</label><input id="rp-q" type="search" autocomplete="off" placeholder="Words from the title or a page address" value="${esc(rp.q)}"></div>
+           </div>
+         </div>
+     </section>
+     <section class="rp-list-items" aria-label="Worklist items">
+       <div id="rp-table" role="tabpanel" tabindex="-1"></div>
+       <div class="rp-pager" id="rp-pager"></div>
+     </section>
+     <section class="rp-detail" id="rp-detail" aria-label="Selected item" tabindex="0"></section>`;
+  paintStats();
+  paintList();
+  paintDetail();
+}
 
-  const days = site && site.daysLeft >= 0 && open > 0 ? ` ${plural(site.daysLeft, "day")} remain.` : "";
-  const sub = `${s.done} of ${d.total} are done.${days} The date comes from the population entered when you scanned. This tool does not decide which exceptions apply to you, so ask counsel.`;
+function paintStats() {
+  const d = rp.data, c = d.coverage, counted = d.items.filter((i) => !notCounted(i));
+  const web = counted.filter((i) => i.kind === "web");
+  const inUse = d.items.filter((i) => i.kind === "pdf" && i.pdf).reduce((n, i) => n + i.pdf.files.filter((f) => f.use === "in-use").length, 0);
+  const media = counted.filter((i) => i.kind === "media").reduce((n, i) => n + i.count, 0);
+  const forms = counted.filter(hasForms), formBad = forms.filter((i) => i.status !== "verified").length;
+  const todo = counted.filter((i) => i.status !== "verified").length;
+  const stat = (big, small) => `<li><strong>${big}</strong><span>${small}</span></li>`;
+  $("rp-stats").innerHTML =
+    stat(`${c.pagesScanned} / ${c.pagesScanned + c.pagesNotScanned}`, "pages checked / found") +
+    stat(web.length, `web fixes · from ${plural(web.reduce((n, i) => n + i.count, 0), "failing element")}${forms.length ? ` · ${plural(forms.length, "form")}, ${formBad} with problems` : ""}`) +
+    stat(c.pdfsFound, `PDFs · ${inUse} likely in use · ${c.pdfsAnalyzed} analyzed`) +
+    stat(media, `${media === 1 ? "video or audio embed" : "video and audio embeds"} · captions to check`) +
+    stat(todo, `${todo === 1 ? "item" : "items"} still to do, of ${counted.length} counted`);
+}
 
-  const thread = STAGES.map((st) =>
-    `<li><button type="button" class="station" data-stage="${st}" data-empty="${s[st] === 0}" data-open-stage="${st}">
-      <span class="station-count">${s[st]}</span><span class="station-name">${esc(STAGE[st].name)}</span><span class="station-hint">${esc(STAGE[st].hint)}</span>
-    </button></li>`).join("");
+function coverageHtml(c) {
+  const parts = [];
+  if (c.pagesNotScanned) parts.push(`${plural(c.pagesNotScanned, "page was", "pages were")} found but not scanned`);
+  if (c.pdfsFound > c.pdfsAnalyzed) parts.push(`${plural(c.pdfsFound - c.pdfsAnalyzed, "PDF was", "PDFs were")} not analyzed`);
+  if (c.skipped.length) parts.push(`${plural(c.skipped.length, "page was", "pages were")} skipped because of errors`);
+  if (c.stoppedBy === "time") parts.push("the scan stopped early when its time limit ran out");
+  if (c.stoppedBy === "user") parts.push("the scan was stopped early by hand");
+  if (!parts.length) return `<p class="note">Every page and PDF the scan found was checked. Automated checks still catch only part of WCAG.</p>`;
+  const list = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0];
+  return `<div class="rp-coverage"><p><strong>Coverage:</strong> ${esc(list[0].toUpperCase() + list.slice(1))}. These are scan limits, not proof that the unchecked content is accessible.</p>
+    ${c.skipped.length ? `<details><summary>Pages skipped</summary><ul>${c.skipped.map((s) => `<li><span class="rp-url">${esc(s.url)}</span> ${esc(s.reason)}</li>`).join("")}</ul></details>` : ""}</div>`;
+}
 
+function paintList() {
+  const items = rp.data.items;
+  const box = $("rp-table");
+  document.querySelectorAll("[data-rp-kind]").forEach((t) => {
+    const on = t.dataset.rpKind === rp.kind;
+    t.setAttribute("aria-selected", on); t.tabIndex = on ? 0 : -1;
+  });
+  $("rp-table").setAttribute("aria-labelledby", "rp-tab-" + rp.kind);
+  document.querySelectorAll("[data-rp-status]").forEach((b) => {
+    const k = b.dataset.rpStatus;
+    b.setAttribute("aria-pressed", k === rp.status);
+    b.querySelector("b").textContent = items.filter((i) => matches(i, "status") && (k === "any" || i.status === k)).length;
+  });
+
+  const rows = reportRows();
+  if (!rows.length) {
+    box.innerHTML = `<div class="rp-empty"><p><b>Nothing matches.</b> ${rp.q ? "Try a shorter search, or" : "Try"} another status or use.</p><button type="button" class="btn quiet small" data-rp-clear>Show everything</button></div>`;
+    $("rp-pager").innerHTML = "";
+    return;
+  }
+  const last = Math.max(1, Math.ceil(rows.length / REPORT_PER_PAGE));
+  rp.page = Math.min(rp.page, last);
+  const from = (rp.page - 1) * REPORT_PER_PAGE;
+  const shown = rows.slice(from, from + REPORT_PER_PAGE);
+  let grouped = false;
+  const body = shown.map((i) => {
+    let heading = "";
+    if (notCounted(i) && !grouped) { grouped = true; heading = `<tr class="rp-group"><th scope="rowgroup" colspan="3">Not counted · outside the site owner's control</th></tr>`; }
+    const sel = i.id === rp.selected;
+    const meta = metaParts(i);
+    return heading + `<tr data-row="${esc(i.id)}"${sel ? ' class="active"' : ""}>
+      <td class="rp-rank${i.rank === "P1" && !notCounted(i) ? " p1" : ""}">${notCounted(i) ? `<span aria-hidden="true">–</span><span class="sr">Not ranked</span>` : esc(i.rank)}</td>
+      <td><button type="button" class="rp-open" data-item="${esc(i.id)}"${sel ? ' aria-current="true"' : ""}>${esc(i.title)}</button><span class="rp-meta">${meta.map(esc).join(" · ")}</span></td>
+      <td class="rp-state" data-status="${i.status}">${esc(ITEM_STATUS[i.status])}</td></tr>`;
+  }).join("");
+  box.innerHTML = `<table class="rp-table"><caption class="sr">Worklist, sorted by rank, then by size.</caption>
+      <colgroup><col class="c-rank"><col><col class="c-state"></colgroup>
+      <thead><tr><th scope="col">Rank</th><th scope="col">Item</th><th scope="col">Status</th></tr></thead><tbody>${body}</tbody></table>`;
+  $("rp-pager").innerHTML = last > 1 ? pager(rp.page, last, `Rows ${from + 1} to ${from + shown.length} of ${rows.length}`) : `<span class="count">${plural(rows.length, "row")}</span>`;
+}
+
+/* After a filter change: repaint, and follow the list if it no longer shows the selected item. */
+function refilter() {
+  rp.page = 1;
+  paintList();
+  const rows = reportRows();
+  if (rows.length && !rows.some((i) => i.id === rp.selected)) { rp.selected = rows[0].id; paintList(); paintDetail(); }
+}
+
+function itemActions(i) {
+  const b = (act, label, main) => `<button type="button" class="btn ${main ? "" : "quiet"} small" data-rp-act="${act}">${esc(label)}</button>`;
+  const s = i.status, out = [];
+  if (s === "open") out.push(b("in_progress", "Start", true), b("waiting_client", "Waiting on client"), b("fixed", "Mark fixed"), b("recheck", "Re-check"), b("excluded", "Not counted"));
+  if (s === "in_progress") out.push(b("fixed", "Mark fixed", true), b("waiting_client", "Waiting on client"), b("recheck", "Re-check"), b("excluded", "Not counted"));
+  if (s === "waiting_client") out.push(b("in_progress", "Start", true), b("fixed", "Mark fixed"), b("excluded", "Not counted"));
+  if (s === "fixed") out.push(b("recheck", "Re-check", true), b("open", "Reopen"));
+  if (s === "verified" || s === "excluded") out.push(b("open", "Reopen"));
+  return out.join("") + b("note", "Add note");
+}
+
+function viewerHtml(i) {
+  const ex = i.examples.find((e) => e.screenshotUrl);
+  if (!ex) {
+    const why = i.kind === "pdf" ? "PDFs have no page screenshot. Open a file from the Where list to see it."
+      : "No screenshot was saved for this item. Open a page from the Where list to see it.";
+    return `<p class="rp-noshot"><b>No screenshot.</b> ${esc(why)}</p>`;
+  }
+  const where = pathOf(ex.page);
+  const b = ex.box, ps = ex.pageSize;
+  const pct = (v, of) => ((v / of) * 100).toFixed(3) + "%";
+  const mark = b && ps
+    ? `<div class="rp-box${b.y < 40 ? " below" : ""}" style="left:${pct(b.x, ps.width)};top:${pct(b.y, ps.height)};width:${pct(b.width, ps.width)};height:${pct(b.height, ps.height)}"><span>${esc(ex.target)}</span></div>`
+    : "";
+  return `<figure class="rp-figure">
+      <div class="rp-viewer-bar"><span>Screenshot saved at scan time · ${esc(where)}</span><a href="${esc(ex.screenshotUrl)}" target="_blank" rel="noopener">Open full size</a></div>
+      <div class="rp-shot-scroll" id="rp-shot-scroll" tabindex="0" aria-label="Screenshot, scrolls">
+        <div class="rp-shot"${ps ? ` style="aspect-ratio:${ps.width} / ${ps.height}"` : ""}><img src="${esc(ex.screenshotUrl)}" alt="The page ${esc(where)} as the scan saw it">${mark}</div>
+      </div>
+      <figcaption>${mark ? `The outlined box marks <code>${esc(ex.target)}</code>.` : `The position of <code>${esc(ex.target)}</code> was not measured, so nothing is outlined.`}</figcaption>
+    </figure>`;
+}
+
+function listMore(entries, shown, more) {
+  if (entries.length <= shown) return `<ul class="rp-where">${entries.join("")}</ul>`;
+  return `<ul class="rp-where">${entries.slice(0, shown).join("")}</ul>
+    <details class="rp-more"><summary>${esc(more(entries.length - shown))}</summary><ul class="rp-where">${entries.slice(shown).join("")}</ul></details>`;
+}
+
+const FIELD_TYPE = { text: "Text", checkbox: "Checkbox", radio: "Radio group", dropdown: "Dropdown", list: "List box", button: "Button", signature: "Signature", file: "File upload", other: "Other" };
+const LABEL_SRC = { label: "from label", "aria-label": "from aria-label", "aria-labelledby": "from aria-labelledby", title: "from title", placeholder: "placeholder only" };
+const HAND_CHECK = new Set(["captcha", "third-party-form", "multi-step", "file-upload"]);
+
+function fieldRow(f, isPdf, affected) {
+  const typ = (FIELD_TYPE[f.kind] || "Other") + (f.kind === "radio" && f.options ? ` (${plural(f.options, "option")})` : "");
+  const weak = f.labelSource === "placeholder" ? "Placeholder only" : (!f.label || f.labelSource === "none") ? "No label" : "";
+  let label;
+  if (weak && !(f.label && weak === "Placeholder only")) label = `<b class="rp-weak">${weak}</b>`;
+  else if (weak) label = `<b class="rp-weak">${weak}</b><span class="sub">${esc(f.label)}</span>`;
+  else label = `${esc(f.label)}${!isPdf && LABEL_SRC[f.labelSource] ? `<span class="sub">${LABEL_SRC[f.labelSource]}</span>` : ""}`;
+  return `<tr${weak ? ' class="weak"' : ""}><th scope="row">${esc(f.name || "(unnamed)")}${affected ? `<span class="rp-aff">Affected</span>` : ""}</th><td>${esc(typ)}</td><td>${label}</td><td>${f.required ? "Yes" : "No"}</td>${isPdf ? `<td>${f.page || ""}</td>` : ""}</tr>`;
+}
+
+function formHtml(f, i) {
+  const isPdf = f.kind === "pdf";
+  const hit = new Set(f.issues.flatMap((x) => x.fields || []));
+  /* An issue lists at most a few field names. For the label problems the table can tell for itself which rows match,
+     so every such row is marked, not only the ones named in the capped list. */
+  const labelIssue = f.issues.some((x) => x.code === "no-label" && x.count > (x.fields || []).length);
+  const placeholderIssue = f.issues.some((x) => x.code === "placeholder-only" && x.count > (x.fields || []).length);
+  const isHit = (x) => hit.has(x.name) || (labelIssue && (!x.label || x.labelSource === "none")) || (placeholderIssue && x.labelSource === "placeholder");
+  const title = f.name || (isPdf ? "Fillable PDF form" : f.page ? pathOf(f.page) : "Form");
+  let pages = "";
+  if (isPdf) { const file = i.pdf && i.pdf.files[0]; pages = file && file.pages ? plural(file.pages, "page") : ""; }
+  const where = !isPdf && f.page ? `<a href="${esc(f.page)}" target="_blank" rel="noopener">${esc(pathOf(f.page))}</a>` : esc(pages);
+  const badges = [f.multiStep ? "Multi-step" : "", f.thirdPartyHost ? "Embedded: " + f.thirdPartyHost : "", plural(f.fieldCount, "field")].filter(Boolean);
+  let body;
+  if (f.thirdPartyHost && f.fieldCount === 0) {
+    body = `<p class="rp-formnote">This form is built by ${esc(f.thirdPartyHost)}. The scan cannot see inside it. Ask the vendor for their accessibility conformance report (VPAT) and test it by hand.</p>`;
+  } else if (!f.fields.length) {
+    body = `<p class="sub">No fields were read from this form.</p>`;
+  } else {
+    const rows = f.fields.map((x) => fieldRow(x, isPdf, isHit(x)));
+    const head = `<thead><tr><th scope="col">Field</th><th scope="col">Type</th><th scope="col">Label</th><th scope="col">Required</th>${isPdf ? `<th scope="col">Page</th>` : ""}</tr></thead>`;
+    const table = (r, cap) => `<div class="rp-tablewrap"><table class="rp-fields">${cap ? `<caption>${cap}</caption>` : ""}${head}<tbody>${r.join("")}</tbody></table></div>`;
+    body = table(rows.slice(0, 12), "Fields in this form") +
+      (rows.length > 12 ? `<details class="rp-more"><summary>Show all ${rows.length} fields</summary>${table(rows.slice(12), "More fields in this form")}</details>` : "") +
+      (f.fieldsTruncated ? `<p class="sub">Showing the first ${f.fields.length} fields.</p>` : "");
+  }
+  const issues = f.issues.length ? `<ul class="rp-fissues">${f.issues.map((x) => `<li>${HAND_CHECK.has(x.code) ? `<b class="rp-hand">Check by hand</b> ` : ""}${esc(x.text)} ${(x.wcag || []).map((w) => `<span class="rp-chip">WCAG ${esc(w)}</span>`).join(" ")}${x.count && f.fieldCount ? `<span class="sub">${plural(x.count, "field")}</span>` : ""}</li>`).join("")}</ul>` : "";
+  return `<div class="rp-form"><h5>${esc(title)}</h5><p class="rp-formmeta">${where ? where + " · " : ""}${badges.map((b) => `<span class="rp-badge">${esc(b)}</span>`).join(" ")}</p>${body}${issues}</div>`;
+}
+
+function formsHtml(i) {
+  const all = i.forms.map((f) => formHtml(f, i));
+  if (all.length <= 5) return all.join("");
+  return all.slice(0, 5).join("") + `<details class="rp-more"><summary>Show ${plural(all.length - 5, "more form")}</summary>${all.slice(5).join("")}</details>`;
+}
+
+function whereHtml(i) {
+  const link = (u, text) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(text || pathOf(u))}</a>`;
+  if (i.kind === "pdf" && i.pdf) {
+    const files = i.pdf.files.map((f) => `<li>${link(f.url, fileName(f.url))}<span class="sub">${esc([HINT[f.hint], f.pages ? plural(f.pages, "page") : "", f.use ? PDF_USE[f.use] : ""].filter(Boolean).join(" · "))}</span></li>`);
+    const pages = i.pages.length ? `<p class="sub">Linked from ${i.pages.map((p) => link(p)).join(", ")}</p>` : "";
+    return listMore(files, 8, (n) => `Show the other ${plural(n, "file")}`) + pages;
+  }
+  if (i.kind === "media" && i.media) {
+    return listMore(i.media.embeds.map((m) => `<li><b>${esc(m.title || "Untitled embed")}</b><span class="sub">${esc(m.provider)} · ${link(m.page)} · ${esc(CAPTIONS[m.captions])}</span></li>`), 8, (n) => `Show ${plural(n, "more embed")}`);
+  }
+  const pages = listMore(i.pages.map((p) => `<li>${link(p)}</li>`), 6, (n) => `Show ${plural(n, "more page")}`);
+  const els = i.examples.length ? `<p class="k">Examples</p><ul class="rp-where">${i.examples.slice(0, 5).map((e) => `<li><code>${esc(e.target)}</code><span class="sub">on ${esc(pathOf(e.page))}</span></li>`).join("")}</ul>` : "";
+  return `<p class="k">${plural(i.pages.length, "page")}</p>` + pages + els;
+}
+
+function paintDetail() {
+  const box = $("rp-detail"), i = findItem(rp.selected);
+  if (!i) { box.innerHTML = `<div class="rp-pick"><p>Pick an item from the worklist to see what is wrong and how to fix it.</p></div>`; return; }
+  const meta = metaParts(i, true);
+  const nc = notCounted(i);
+  const fact = (k, v) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`;
+  const code = i.fix.before || i.fix.after
+    ? `<div class="rp-code">${i.fix.before ? `<p class="k">Before</p><pre><code>${esc(i.fix.before)}</code></pre>` : ""}${i.fix.after ? `<p class="k">After</p><pre><code>${esc(i.fix.after)}</code></pre>` : ""}</div>` : "";
+  const next = i.pdf && i.pdf.nextStep && i.pdf.nextStep !== i.fix.text ? `<p><b>Next step:</b> ${esc(i.pdf.nextStep)}</p>` : "";
+  const history = i.history.slice().reverse();
+  box.setAttribute("aria-labelledby", "rp-d-h"); box.removeAttribute("aria-label");
   box.innerHTML =
-    `<div class="hero"><h2>${esc(headline)}</h2><p>${esc(sub)}</p>${site ? `<p class="meta">Scanned ${esc(hostOf(site.startUrl))} on ${esc(dateShort(site.scannedAt))}. ${plural(site.pagesScanned, "page")} checked, ${plural(site.findings, "page problem")} found.</p>` : ""}</div>
-     <ol class="thread" aria-label="Where the files are">${thread}</ol>
-     <div class="split">
-       <section class="section" aria-labelledby="attn-h"><h3 id="attn-h">What needs you next</h3>${attention(d)}</section>
-       <div class="section">
-         <section class="section" aria-labelledby="act-h"><div class="section-head"><h3 id="act-h">Recent activity</h3></div>${activity(d)}</section>
-         <section class="section" aria-labelledby="evi-h"><h3 id="evi-h">Evidence trail</h3>
-           <p>Every decision, assignment and re-scan is saved with its date. Download it for a regulator or a lawyer.</p>
-           <div class="row"><a class="btn quiet" href="${withSite("/api/documents/evidence.csv")}">Download the trail (CSV)</a>${state.share ? `<a class="btn quiet" href="/r/${esc(state.share)}">Open the shareable report</a>` : ""}</div>
-         </section>
+    `<header class="rp-detail-head">
+       <h3 id="rp-d-h" tabindex="-1">${esc(i.title)}</h3>
+       <p class="rp-meta">${meta.map(esc).join(" · ")}</p>
+       <dl class="rp-facts">
+         ${fact("Rank", nc ? "Not ranked" : `<span class="rp-rank${i.rank === "P1" ? " p1" : ""}">${esc(i.rank)}</span>, ${esc(i.severity)}`)}
+         ${fact("Status", `<span class="rp-state" data-status="${i.status}">${esc(ITEM_STATUS[i.status])}</span>`)}
+         ${fact("Owner", esc(OWNER[i.owner]))}
+         ${fact("Used for", esc(i.usedFor.map((u) => USED_FOR[u]).join(", ") || "Not known"))}
+       </dl>
+       <div class="rp-acts" role="group" aria-label="Change this item">${itemActions(i)}</div>
+       <form class="rp-note" id="rp-note" hidden>
+         <label for="rp-note-text">Note</label>
+         <input id="rp-note-text" type="text" maxlength="500" required>
+         <button class="btn small" type="submit">Save note</button><button class="btn quiet small" type="button" data-rp-act="note-cancel">Cancel</button>
+       </form>
+     </header>
+     <div class="rp-split${i.examples.some((e) => e.screenshotUrl) ? "" : " no-shot"}">
+       <div class="rp-viewer">${viewerHtml(i)}</div>
+       <div class="rp-audit">
+         <section><h4>What's wrong</h4><p>${esc(i.why)}</p></section>
+         <section><h4>Fix</h4><p>${esc(i.fix.text)}</p>${next}${code}</section>
+         ${hasForms(i) ? `<section><h4>Form</h4>${formsHtml(i)}</section>` : ""}
+         <section><h4>Where</h4>${whereHtml(i)}</section>
+         ${i.helpUrl ? `<p><a href="${esc(i.helpUrl)}" target="_blank" rel="noopener">How to fix (axe guidance)</a></p>` : ""}
+         <section><h4>History</h4>${history.length ? `<ol class="history">${history.map((h) => `<li><time datetime="${esc(h.at)}">${esc(dateTime(h.at))}, ${esc((WHO[h.by] || h.by).toLowerCase())}</time><p>${esc(h.text)}</p></li>`).join("")}</ol>` : `<p class="lede">Nothing recorded yet.</p>`}</section>
        </div>
      </div>`;
+  scrollToBox();
 }
 
-function attention(d) {
-  const s = d.byStage;
-  const items = [];
-  const add = (text, why, label, view, opts) => items.push({ text, why, label, view, opts });
-  if (d.inUseUndecided > 0) add(`${plural(d.inUseUndecided, "undecided file")} look${d.inUseUndecided === 1 ? "s" : ""} still in use.`, "People may need these to reach a service, so decide on them first.", "Decide now", "queue", { stage: "decide" });
-  else if (s.decide > 0) add(`${plural(s.decide, "file")} ${s.decide === 1 ? "needs" : "need"} a decision.`, d.suggestions > 0 ? `${plural(d.suggestions, "file")} already ${d.suggestions === 1 ? "has" : "have"} a model suggestion for you to approve or change.` : "", "Start deciding", "queue", { stage: "decide" });
-  if (d.inUseUndecided > 0 && s.decide > d.inUseUndecided) add(`${plural(s.decide - d.inUseUndecided, "other file")} still ${s.decide - d.inUseUndecided === 1 ? "needs" : "need"} a decision.`, "", "Review them", "queue", { stage: "decide" });
-  if (s.verify > 0) add(`${plural(s.verify, "fixed file")} ${s.verify === 1 ? "is" : "are"} ready to check.`, "Re-scan each one, check it by hand, then confirm it.", "Verify", "queue", { stage: "verify" });
-  if (s.fix > 0) add(`${plural(s.fix, "file")} marked fix ${s.fix === 1 ? "has" : "have"} no owner.`, "Assign each to the vendor or the agency so someone is responsible.", "Assign owners", "queue", { stage: "fix" });
-  if (s.progress > 0) add(`${plural(s.progress, "file")} ${s.progress === 1 ? "is" : "are"} being worked on.`, `With the vendor: ${d.byAssignee.vendor}. With the agency: ${d.byAssignee.agency}.`, "See progress", "queue", { stage: "progress" });
-  if (d.waiting > 0) add(`${plural(d.waiting, "file")} ${d.waiting === 1 ? "is" : "are"} waiting to be analyzed.`, "If this number does not go down, the worker is not running. Start it in a terminal with npm run worker.", "Open the queue", "queue", { stage: "all" });
-  if (d.failed > 0) add(`${plural(d.failed, "file")} could not be read.`, "Open each one to see why. Some need to be checked by hand.", "See which", "queue", { stage: "all", status: "failed" });
-  if (!items.length) return `<div class="calm"><p>Nothing needs you right now. Download the evidence trail if you need a record.</p></div>`;
-  state.todo = items;
-  return `<ul class="todo">${items.map((i, n) => `<li><p>${esc(i.text)}${i.why ? `<span class="why">${esc(i.why)}</span>` : ""}</p>
-    <button class="btn ${n === 0 ? "" : "quiet"} small" type="button" data-todo="${n}">${esc(i.label)}</button></li>`).join("")}</ul>`;
+/* Scroll the screenshot so the outlined element sits in the upper third of the viewer. */
+function scrollToBox() {
+  const sc = $("rp-shot-scroll"), mark = sc && sc.querySelector(".rp-box");
+  if (!mark) return;
+  requestAnimationFrame(() => { sc.scrollTop = Math.max(0, mark.offsetTop - sc.clientHeight / 3); });
 }
 
-function activity(d) {
-  if (!d.activity.length) return `<p class="lede">Nothing yet. Each decision and re-scan will appear here with its date.</p>`;
-  return `<ul class="trail">${d.activity.map((a) =>
-    `<li><time datetime="${esc(a.at)}">${esc(dateTime(a.at))}</time><p class="what"><span class="who">${esc(WHO[a.by] || a.by)}:</span> ${esc(a.text)}</p>
-      <button type="button" class="linkish" data-open="${esc(a.id)}">${esc(fileName(a.url))}</button></li>`).join("")}</ul>`;
+function selectItem(id) {
+  rp.selected = id;
+  paintList();
+  paintDetail();
+  $("rp-d-h").focus();
 }
+
+async function itemAct(act, btn) {
+  const i = findItem(rp.selected);
+  if (!i) return;
+  if (act === "note") { $("rp-note").hidden = false; $("rp-note-text").focus(); return; }
+  if (act === "note-cancel") { $("rp-note").hidden = true; $("rp-detail").querySelector('[data-rp-act="note"]').focus(); return; }
+  btn.disabled = true; btn.setAttribute("aria-busy", "true");
+  const url = "/api/report/items/" + encodeURIComponent(i.id);
+  let res, text, bad = false;
+  if (act === "recheck") {
+    toast("Checking again.");
+    res = await api(url + "/recheck", {});
+    if (res.ok) { text = res.data.text; bad = res.data.outcome === "could_not_check"; res = { ok: true, data: res.data.item }; }
+  } else {
+    res = await api(url, { status: act }, "PATCH");
+    text = ITEM_DONE[act];
+  }
+  if (!res.ok) { btn.disabled = false; btn.removeAttribute("aria-busy"); toast(res.error.message, true); return; }
+  afterItemChange(res.data, text, bad);
+}
+
+function afterItemChange(item, text, bad) {
+  const at = rp.data.items.findIndex((x) => x.id === item.id);
+  if (at >= 0) rp.data.items[at] = item;
+  toast(text, bad);
+  paintStats();
+  paintList();
+  paintDetail();
+  const first = $("rp-detail").querySelector("[data-rp-act]");
+  (first || $("rp-d-h")).focus();
+}
+
+$("rp").addEventListener("click", (e) => {
+  const open = e.target.closest("[data-item]");
+  if (open) { selectItem(open.dataset.item); return; }
+  const row = e.target.closest("tr[data-row]");
+  if (row && !e.target.closest("a, button")) { selectItem(row.dataset.row); return; }
+  const kind = e.target.closest("[data-rp-kind]");
+  if (kind) { rp.kind = kind.dataset.rpKind; rp.page = 1; refilter(); return; }
+  const st = e.target.closest("[data-rp-status]");
+  if (st) { rp.status = st.dataset.rpStatus; rp.page = 1; refilter(); return; }
+  const pg = e.target.closest("[data-go-page]");
+  if (pg) { rp.page = Number(pg.dataset.goPage); paintList(); ($("rp-pager").querySelector("[data-go-page][aria-current]") || $("rp-table")).focus(); return; }
+  if (e.target.closest("[data-rp-clear]")) {
+    Object.assign(rp, { kind: "all", status: "any", usedFor: "", q: "", page: 1 });
+    $("rp-used").value = ""; $("rp-q").value = "";
+    paintList(); $("rp-table").focus(); return;
+  }
+  const act = e.target.closest("[data-rp-act]");
+  if (act) itemAct(act.dataset.rpAct, act);
+});
+
+$("rp").addEventListener("keydown", (e) => {
+  const tab = e.target.closest("[data-rp-kind]");
+  if (!tab) return;
+  const at = KINDS.findIndex(([k]) => k === tab.dataset.rpKind), n = KINDS.length;
+  const to = { ArrowRight: (at + 1) % n, ArrowLeft: (at + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  rp.kind = KINDS[to][0]; rp.page = 1; refilter();
+  $("rp-tab-" + rp.kind).focus();
+});
+
+$("rp").addEventListener("change", (e) => {
+  if (e.target.id === "rp-used") { rp.usedFor = e.target.value; rp.page = 1; refilter(); }
+});
+
+let rpSearchTimer = null;
+$("rp").addEventListener("input", (e) => {
+  if (e.target.id !== "rp-q") return;
+  clearTimeout(rpSearchTimer);
+  rpSearchTimer = setTimeout(() => { rp.q = e.target.value.trim(); rp.page = 1; refilter(); }, 200);
+});
+
+$("rp").addEventListener("submit", async (e) => {
+  if (e.target.id !== "rp-note") return;
+  e.preventDefault();
+  const i = findItem(rp.selected), note = $("rp-note-text").value.trim();
+  if (!i || !note) return;
+  const res = await api("/api/report/items/" + encodeURIComponent(i.id), { note }, "PATCH");
+  if (!res.ok) { toast(res.error.message, true); return; }
+  afterItemChange(res.data, "Note saved.");
+});
 
 document.addEventListener("click", (e) => {
-  const todo = e.target.closest("[data-todo]");
-  if (todo) {
-    const item = state.todo[Number(todo.dataset.todo)];
-    go(item.view, Object.assign({ focus: true }, item.opts));
-    return;
-  }
-  const st = e.target.closest("[data-open-stage]");
-  if (st) { go("queue", { stage: st.dataset.openStage, focus: true }); return; }
   const g = e.target.closest("[data-go]");
   if (g) go(g.dataset.go, { focus: true });
 });
@@ -313,7 +669,7 @@ async function loadQueue(focusId) {
   if (!list.data.length) {
     let empty;
     if (d.total === 0) empty = `<div class="empty"><h3>No PDFs are saved yet</h3><p>Scan a website, then save the PDFs it finds. Each one will appear here to review.</p><button class="btn" type="button" data-go="scan">Scan a website</button></div>`;
-    else if (state.stage === "decide" && !state.q && !state.status) empty = `<div class="empty"><h3>Nothing is waiting for a decision</h3><p>Every file has a decision. See what is next on the dashboard.</p><button class="btn" type="button" data-go="dashboard">Open the dashboard</button></div>`;
+    else if (state.stage === "decide" && !state.q && !state.status) empty = `<div class="empty"><h3>Nothing is waiting for a decision</h3><p>Every file has a decision. Look at the other stages to see what comes next.</p><button class="btn quiet" type="button" id="clear-filters">Show all files</button></div>`;
     else empty = `<div class="empty"><h3>No files match</h3><p>${state.q ? "Try a shorter search, or look at all stages." : "There are no files at this stage."}</p>${state.stage !== "all" || state.q ? `<button class="btn quiet" type="button" id="clear-filters">Show all files</button>` : ""}</div>`;
     box.innerHTML = empty;
     if (focusId) box.focus();
@@ -436,7 +792,6 @@ document.addEventListener("click", async (e) => {
   if (done) toast(done);
   if (inDrawer && res.data) renderDrawer(res.data);
   if (state.view === "queue") await loadQueue(inDrawer ? undefined : id);
-  else if (state.view === "dashboard") await loadDashboard();
   else await fetchDash();
 });
 
@@ -545,7 +900,6 @@ async function poll(id) {
   if (scan.status === "failed") { message("msg-crawl", "The scan failed: " + scan.error, "bad"); return; }
   message("msg-crawl", "");
   state.hasSite = true;
-  state.share = scan.shareToken || null;
   if ($("url").value === "") $("url").value = scan.startUrl;
   renderCrawl(scan.result, scan.shareToken);
   fetchDash();
@@ -578,13 +932,14 @@ function renderCrawl(r, shareToken) {
         <div class="fact"><b>${esc(r.platform || "Unknown")}</b><span>website platform</span></div>
       </div>
       ${r.pdfsAnalyzed ? `<p>Of the PDFs read, ${a.fix} look like they need repair, ${a["archive-review"]} may be old enough to archive, and ${a.human} need a person to look.</p>` : ""}
+      <div class="row"><button class="btn" type="button" data-go="report">Open the accessibility report</button></div>
       ${shareToken ? `<p class="lede">A dated copy of this scan is saved. <a href="/r/${esc(shareToken)}">Open the shareable report</a>.</p>` : `<p class="note warn">This scan is only kept until the server restarts.</p>`}
     </section>
     ${found
       ? `<div class="next"><h3>Save the ${plural(found, "PDF")} and start reviewing</h3>
           <p>A permanent copy of each file is saved in your storage, so the review keeps working if a file changes or goes offline. Saving the same file twice does nothing.</p>
           <button class="btn" type="button" id="save-crawl">Save ${plural(found, "PDF")} and review</button><div id="save-note" aria-live="polite"></div></div>`
-      : `<div class="next"><h3>No PDFs were found</h3><p>The scan did not find any PDF links. You can add addresses by hand below, or see the dashboard.</p><button class="btn quiet" type="button" data-go="dashboard">Open the dashboard</button></div>`}
+      : `<div class="next"><h3>No PDFs were found</h3><p>The scan did not find any PDF links. You can add addresses by hand below.</p></div>`}
     <details class="more"><summary>Details from the scan</summary>
       <div id="t-pdfs"></div><div id="t-fail" style="margin-top:var(--s5)"></div><div id="t-skip" style="margin-top:var(--s5)"></div></details>`;
 
@@ -687,7 +1042,7 @@ async function start() {
   const latest = await api("/api/scans/latest");
   if (latest.ok && latest.data) {
     if (latest.data.status === "done") {
-      state.hasSite = true; state.share = latest.data.shareToken || null;
+      state.hasSite = true;
       state.crawlPdfs = crawlPdfsOf(latest.data.result);
       $("url").value = latest.data.startUrl;
     } else if (latest.data.status === "running") {
@@ -695,9 +1050,8 @@ async function start() {
     }
   }
   const fromHash = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : null;
-  const dash = await fetchDash();
-  const empty = dash.ok && dash.data.total === 0 && !state.hasSite;
-  go(fromHash || (empty ? "scan" : "dashboard"));
+  await fetchDash();
+  go(fromHash || "scan");
   if (latest.ok && latest.data && latest.data.status !== "failed") poll(latest.data.id);
 }
 

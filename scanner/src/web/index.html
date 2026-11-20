@@ -32,18 +32,18 @@
         <b>MyceliaCheck</b>
       </div>
       <nav class="nav" role="tablist" aria-label="Sections">
-        <button class="tab" role="tab" id="tab-dashboard" aria-controls="view-dashboard" aria-selected="true" data-view="dashboard">Dashboard</button>
+        <button class="tab" role="tab" id="tab-report" aria-controls="view-report" aria-selected="false" tabindex="-1" data-view="report">Report</button>
         <button class="tab" role="tab" id="tab-queue" aria-controls="view-queue" aria-selected="false" tabindex="-1" data-view="queue">Review queue <span class="pill" id="pill" hidden></span></button>
-        <button class="tab" role="tab" id="tab-scan" aria-controls="view-scan" aria-selected="false" tabindex="-1" data-view="scan">Scan<span class="long"> a website</span></button>
+        <button class="tab" role="tab" id="tab-scan" aria-controls="view-scan" aria-selected="true" data-view="scan">Scan<span class="long"> a website</span></button>
       </nav>
       <p class="scope" id="scope" hidden></p>
     </div>
   </header>
 
   <main id="main" class="wrap" tabindex="-1">
-    <!-- Dashboard -->
-    <section class="view" id="view-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
-      <div id="dash" aria-live="polite"></div>
+    <!-- Accessibility report: one worklist across web pages, PDFs and media -->
+    <section class="view" id="view-report" role="tabpanel" aria-labelledby="tab-report" hidden>
+      <div id="rp"></div>
     </section>
 
     <!-- Review queue -->
@@ -61,6 +61,7 @@
         <div class="row">
           <button class="btn quiet" type="button" id="suggest-all" hidden>Ask the model for suggestions</button>
           <a class="btn quiet" id="export-csv" href="/api/documents/export.csv">Download list (CSV)</a>
+          <a class="btn quiet" href="/api/documents/evidence.csv?site=current">Download the evidence trail (CSV)</a>
         </div>
       </div>
       <div id="queue-note" aria-live="polite"></div>
@@ -68,7 +69,7 @@
     </section>
 
     <!-- Scan -->
-    <section class="view" id="view-scan" role="tabpanel" aria-labelledby="tab-scan" hidden>
+    <section class="view" id="view-scan" role="tabpanel" aria-labelledby="tab-scan">
       <div class="view-head">
         <h2>Scan a website</h2>
         <p class="lede">Checks the pages for accessibility problems and finds the PDFs they link to. Nothing is saved until you choose to save the PDFs.</p>
