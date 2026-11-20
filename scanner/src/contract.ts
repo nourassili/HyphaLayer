@@ -1,4 +1,5 @@
-import type { DocFailure, PdfHint, PdfResult, PdfStructure } from "./types.ts";
+import type { PdfAction } from "./pdfActions.ts";
+import type { DocFailure, PdfHint, PdfResult, PdfStructure, PdfUse } from "./types.ts";
 
 /**
  * The shape of every API response. The web app checks `ok` and nothing else
@@ -49,6 +50,37 @@ export type DocStatus =
   | "analyzed"
   | "analysis_failed";
 
+/**
+ * What a person decided to do with a PDF. Separate from the system's suggested `action`.
+ * Missing on older records means undecided.
+ */
+export type DocDecision = "fix" | "archive" | "keep" | "replace" | "undecided";
+
+export const DOC_DECISIONS: DocDecision[] = ["fix", "archive", "keep", "replace", "undecided"];
+
+export const DECISION_LABELS: Record<DocDecision, string> = {
+  fix: "Fix",
+  archive: "Archive",
+  keep: "Keep",
+  replace: "Replace with web page",
+  undecided: "Undecided",
+};
+
+/** A model's proposed decision. It is not the decision until a person approves it. */
+export interface ModelSuggestion {
+  decision: Exclude<DocDecision, "undecided">;
+  /** One sentence a clerk can act on. */
+  text: string;
+  confidence: "high" | "low";
+  model: string;
+  suggestedAt: string;
+}
+
+/** Treat missing decision as undecided for filters and counts. */
+export function decisionOf(r: { decision?: DocDecision }): DocDecision {
+  return r.decision && DOC_DECISIONS.includes(r.decision) ? r.decision : "undecided";
+}
+
 /** One line in the list of PDFs. */
 export interface DocumentRow {
   id: string;
@@ -61,6 +93,19 @@ export interface DocumentRow {
   /** Pages the link was found on. */
   foundOn: string[];
   failure?: DocFailure;
+  /** ADA-ish use hint once analysis (and optional foundOn pages) have run. */
+  use?: PdfUse;
+  useReason?: string;
+  /** What to do next: fix, review for archive, or needs a human. */
+  action?: PdfAction;
+  nextStep?: string;
+  /** Human decision; default undecided when absent. */
+  decision?: DocDecision;
+  decidedAt?: string;
+  decisionNote?: string;
+  /** Model proposal. Shown separately and ignored until a person records a decision. */
+  suggestion?: ModelSuggestion;
+  suggestionError?: string;
 }
 
 /** Everything the side panel shows for one PDF. */
@@ -79,6 +124,18 @@ export interface DocumentAnalysis {
   structure: PdfStructure;
   modified: string | null;
   archiveCandidate: boolean;
+}
+
+/** Counts for the Analyze tab glance. */
+export interface DocumentSummary {
+  total: number;
+  counts: Record<DocStatus, number>;
+  byHint: Partial<Record<PdfHint, number>>;
+  archiveCandidates: number;
+  byAction: Record<PdfAction, number>;
+  byDecision: Record<DocDecision, number>;
+  /** How many still need a human decision. */
+  undecided: number;
 }
 
 export interface FailureGroup {

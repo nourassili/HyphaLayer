@@ -264,3 +264,18 @@ export function storageFromEnv(env: NodeJS.ProcessEnv = process.env): StorageCho
   if (wanted === "") return { storage: null, problem: `No storage is set up. ${R2_ENV_HELP} Or set STORAGE_PROVIDER=local.` };
   return { storage: null, problem: `STORAGE_PROVIDER must be r2, local or both, not "${wanted}".` };
 }
+
+/**
+ * Storage for the web app and the worker.
+ * With nothing configured, scans and PDFs are kept in a local folder so a finished crawl survives a restart.
+ * An explicit R2 setup is left as it is. A broken explicit setup is reported, not silently replaced.
+ */
+export function storageForApp(env: NodeJS.ProcessEnv = process.env): StorageChoice {
+  const choice = storageFromEnv(env);
+  if (choice.storage) return choice;
+  if (!env.STORAGE_PROVIDER?.trim() && !r2ConfigFromEnv(env)) {
+    const dir = env.STORAGE_LOCAL_DIR?.trim() || "storage";
+    return { storage: new LocalStorage(dir), label: `local folder ${dir}` };
+  }
+  return choice;
+}

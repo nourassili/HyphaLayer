@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildPayload, loadEnvFile, parseReview, reviewScan } from "../src/review.ts";
+import { anthropicMessagesUrl, buildPayload, loadEnvFile, parseReview, parseSuggestion, resolveModel, reviewScan, suggestFromDocument } from "../src/review.ts";
 import type { ScanSummary } from "../src/types.ts";
 
 function summary(): ScanSummary {
@@ -74,13 +74,17 @@ test("parseReview keeps notes for sent URLs and drops the rest", () => {
 });
 
 test("reviewScan does nothing without an API key", async () => {
-  const saved = process.env.OPENAI_API_KEY;
+  const savedOpen = process.env.OPENAI_API_KEY;
+  const savedAnthropic = process.env.ANTHROPIC_API_KEY;
   delete process.env.OPENAI_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
   try {
     assert.equal(await reviewScan(summary(), { fetchImpl: async () => { throw new Error("should not be called"); } }), undefined);
   } finally {
-    if (saved === undefined) delete process.env.OPENAI_API_KEY;
-    else process.env.OPENAI_API_KEY = saved;
+    if (savedOpen === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = savedOpen;
+    if (savedAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedAnthropic;
   }
 });
 
@@ -116,4 +120,80 @@ test("reviewScan sends the evidence and keeps the model's notes", async () => {
 test("reviewScan reports a failed request instead of inventing notes", async () => {
   const fetchImpl: typeof fetch = async () => new Response("no", { status: 401 });
   await assert.rejects(reviewScan(summary(), { apiKey: "test-key", fetchImpl }), /HTTP 401/);
+});
+
+test("parseSuggestion keeps one of the four decisions and drops anything else", () => {
+  const ok = parseSuggestion(JSON.stringify({ decision: "archive", text: "Old agenda.", confidence: "high" }));
+  assert.equal(ok?.decision, "archive");
+  assert.equal(ok?.confidence, "high");
+  assert.equal(parseSuggestion(JSON.stringify({ decision: "exempt", text: "No." })) , null);
+  assert.equal(parseSuggestion(JSON.stringify({ decision: "fix", text: "  " })), null);
+  assert.equal(parseSuggestion("nope"), null);
+  const low = parseSuggestion(JSON.stringify({ decision: "keep", text: "Still posted.", confidence: "maybe" }));
+  assert.equal(low?.confidence, "low");
+});
+
+test("suggestFromDocument does nothing without an API key and does not decide on its own", async () => {
+  const savedOpen = process.env.OPENAI_API_KEY;
+  const savedAnthropic = process.env.ANTHROPIC_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  try {
+    assert.equal(
+      await suggestFromDocument({ url: "https://example.test/a.pdf", textSample: "agenda" }, { fetchImpl: async () => { throw new Error("should not be called"); } }),
+      undefined,
+    );
+  } finally {
+    if (savedOpen === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = savedOpen;
+    if (savedAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = savedAnthropic;
+  }
+});
+
+test("an Anthropic key, including a full Azure messages URL, is the call that gets made", async () => {
+  const saved = {
+    anthropic: process.env.ANTHROPIC_API_KEY,
+    base: process.env.ANTHROPIC_BASE_URL,
+    model: process.env.ANTHROPIC_MODEL,
+    openai: process.env.OPENAI_API_KEY,
+  };
+  process.env.ANTHROPIC_API_KEY = "anthropic-test";
+  process.env.ANTHROPIC_BASE_URL = "https://example.services.ai.azure.com/anthropic/v1/messages";
+  delete process.env.ANTHROPIC_MODEL;
+  process.env.OPENAI_API_KEY = "should-not-be-used";
+  let url = "";
+  let headers: Record<string, string> = {};
+  let body = "";
+  const fetchImpl: typeof fetch = async (input, init) => {
+    url = String(input);
+    headers = init?.headers as Record<string, string>;
+    body = String(init?.body);
+    return new Response(
+      JSON.stringify({
+        content: [{ type: "text", text: "```json\n{\"decision\":\"archive\",\"text\":\"Old agenda.\",\"confidence\":\"high\"}\n```" }],
+      }),
+      { status: 200 },
+    );
+  };
+  try {
+    assert.equal(anthropicMessagesUrl(process.env.ANTHROPIC_BASE_URL), process.env.ANTHROPIC_BASE_URL);
+    assert.equal(resolveModel()?.provider, "anthropic");
+    const suggestion = await suggestFromDocument({ url: "https://example.test/a.pdf", textSample: "agenda" }, { fetchImpl });
+    assert.equal(url, "https://example.services.ai.azure.com/anthropic/v1/messages");
+    assert.equal(headers["api-key"], "anthropic-test");
+    assert.equal(headers["x-api-key"], "anthropic-test");
+    assert.equal(headers["anthropic-version"], "2023-06-01");
+    assert.match(body, /claude-sonnet-5-5/);
+    assert.equal(body.includes("temperature"), false);
+    assert.equal(suggestion?.decision, "archive");
+    assert.equal(suggestion?.text, "Old agenda.");
+    assert.equal(suggestion?.model, "claude-sonnet-5-5");
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      const key = name === "anthropic" ? "ANTHROPIC_API_KEY" : name === "base" ? "ANTHROPIC_BASE_URL" : name === "model" ? "ANTHROPIC_MODEL" : "OPENAI_API_KEY";
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

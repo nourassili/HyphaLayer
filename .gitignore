@@ -1,5 +1,6 @@
 node_modules/
 reports/
+storage/
 .DS_Store
 .env
 .env.*
