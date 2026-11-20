@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Accessibility Audit Workbench — Implementation Tickets</title>
+<style>
+  @page { size: Letter; margin: 0.55in 0.62in 0.62in; }
+  :root { --ink:#182722; --muted:#53635d; --line:#d0d9d2; --green:#1f6b56; --green-soft:#e7f1eb; --amber:#78520c; --amber-soft:#fbf0d6; --red:#8f2224; --paper:#fff; }
+  * { box-sizing:border-box; }
+  html { font: 10pt/1.42 "Public Sans", "Avenir Next", Arial, sans-serif; color:var(--ink); background:var(--paper); }
+  body { margin:0; }
+  h1,h2,h3,h4 { font-family:Georgia,"Times New Roman",serif; line-height:1.2; margin:0; }
+  h1 { font-size:28pt; letter-spacing:-.02em; }
+  h2 { font-size:17pt; margin-bottom:7pt; }
+  h3 { font-size:12pt; }
+  p { margin:0 0 6pt; }
+  ul,ol { margin:4pt 0 7pt; padding-left:18pt; }
+  li { margin:0 0 3pt; }
+  a { color:#155d4b; text-decoration:underline; overflow-wrap:anywhere; }
+  code { font:8.5pt/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; background:#f2f5f2; padding:1pt 3pt; border-radius:3px; overflow-wrap:anywhere; }
+  .eyebrow { color:var(--green); font-size:9pt; font-weight:700; letter-spacing:.1em; text-transform:uppercase; }
+  .cover { min-height:9.25in; display:flex; flex-direction:column; justify-content:space-between; padding:5pt 0; }
+  .cover-main { margin-top:1.05in; }
+  .cover h1 { max-width:6.3in; margin:10pt 0 11pt; }
+  .subtitle { color:var(--muted); font:15pt/1.35 Georgia,"Times New Roman",serif; max-width:6.2in; }
+  .cover-meta { margin-top:26pt; color:var(--muted); font-size:9pt; }
+  .cover-meta strong { color:var(--ink); }
+  .summary-box { margin-top:25pt; padding:14pt 16pt; border-left:4px solid var(--green); background:var(--green-soft); }
+  .summary-box h2 { font-size:14pt; margin-bottom:6pt; }
+  .summary-box p:last-child { margin-bottom:0; }
+  .cover-foot { border-top:1px solid var(--line); padding-top:9pt; color:var(--muted); font-size:8.5pt; display:flex; justify-content:space-between; }
+  .section { margin:0 0 18pt; }
+  .intro { color:var(--muted); max-width:7in; }
+  .decision-grid { display:grid; grid-template-columns:1fr 1fr; gap:8pt; margin:10pt 0 14pt; }
+  .decision { padding:9pt 10pt; background:#f5f7f5; border:1px solid var(--line); }
+  .decision strong { display:block; margin-bottom:3pt; }
+  .facts { display:grid; grid-template-columns:repeat(4,1fr); gap:6pt; margin:10pt 0; }
+  .fact { border-top:2px solid var(--line); padding:7pt 8pt; background:#f8faf8; }
+  .fact b { font:600 16pt/1 Georgia,serif; display:block; }
+  .fact span { display:block; color:var(--muted); font-size:8pt; margin-top:4pt; }
+  .callout { padding:9pt 11pt; background:var(--amber-soft); border-left:3px solid #b07b19; margin:8pt 0 11pt; }
+  .flow { display:grid; grid-template-columns:repeat(4,1fr); gap:6pt; margin:9pt 0 12pt; counter-reset:flow; }
+  .flow div { position:relative; padding:8pt 8pt 8pt 27pt; background:#f5f7f5; border:1px solid var(--line); min-height:49pt; }
+  .flow div:before { counter-increment:flow; content:counter(flow); position:absolute; left:8pt; top:8pt; color:var(--green); font-weight:700; }
+  .ticket { border:1px solid var(--line); border-left:4px solid var(--green); padding:10pt 12pt; margin:0 0 9pt; break-inside:avoid-page; }
+  .ticket-header { display:flex; justify-content:space-between; align-items:flex-start; gap:10pt; padding-bottom:6pt; border-bottom:1px solid var(--line); margin-bottom:6pt; }
+  .ticket h3 { font-size:13pt; }
+  .ticket-id { color:var(--green); font:700 8.5pt/1.2 ui-monospace,monospace; margin-bottom:2pt; }
+  .ticket-meta { color:var(--muted); text-align:right; font-size:8pt; white-space:nowrap; }
+  .ticket-meta b { color:var(--ink); }
+  .story { color:var(--muted); font-style:italic; }
+  .ticket h4 { font:700 8.5pt/1.3 "Public Sans",Arial,sans-serif; margin:6pt 0 2pt; color:var(--green); text-transform:uppercase; letter-spacing:.04em; }
+  .ticket ul { margin:2pt 0 0; }
+  .ticket li { margin-bottom:2pt; }
+  .small { color:var(--muted); font-size:8.5pt; }
+  .phase { break-before:page; }
+  .phase-title { padding:4pt 0 8pt; border-bottom:2px solid var(--green); margin-bottom:11pt; }
+  .phase-title .eyebrow { margin-bottom:4pt; }
+  .matrix { width:100%; border-collapse:collapse; font-size:8.5pt; margin:8pt 0 12pt; }
+  .matrix th,.matrix td { text-align:left; vertical-align:top; padding:5pt 6pt; border-bottom:1px solid var(--line); }
+  .matrix th { background:#f0f4f1; }
+  .matrix td:first-child { font-family:ui-monospace,monospace; font-weight:700; color:var(--green); white-space:nowrap; }
+  .sources li { font-size:8.5pt; }
+  .footer-note { border-top:1px solid var(--line); margin-top:16pt; padding-top:6pt; color:var(--muted); font-size:8pt; }
+  @media print { a { color:#174f42; } .ticket { box-shadow:none; } }
+</style>
+</head>
+<body>
+<section class="cover">
+  <div class="cover-main">
+    <p class="eyebrow">MyceliaCheck · Product and engineering plan</p>
+    <h1>Accessibility Audit Workbench</h1>
+    <p class="subtitle">Step-by-step tickets for a single-page review workflow, grounded PDF evidence, and accountable remediation.</p>
+    <p class="cover-meta"><strong>Prepared:</strong> November 20, 2026<br><strong>Inputs:</strong> Santa Fe scan report supplied in the project conversation; current scanner and web app code; product decisions confirmed by the requester.</p>
+    <div class="summary-box">
+      <h2>Build the review around the work</h2>
+      <p>Keep the site overview, worklist, selected-file audit, and remediation status together on one page. Use two tabs inside the worklist: <strong>PDFs</strong> and <strong>Website findings</strong>. PDF-contained forms and media stay with their PDF record. Highlights appear only when scan evidence supplies a page location. Text and structure are the model's default input; sending rendered pages requires a separate opt-in.</p>
+    </div>
+  </div>
+  <div class="cover-foot"><span>Implementation tickets · MVP sequence</span><span>Single-page audit workbench</span></div>
+</section>
+
+<section class="section">
+  <p class="eyebrow">Product decisions and current-state analysis</p>
+  <h2>What the scan data says</h2>
+  <p class="intro">The supplied report is a long, static export. It contains a summary, grouped axe findings, PDF action buckets, a decisions table, a wide PDF inventory, a manual checklist, and crawl coverage details. The workbench should retain the evidence while giving each item an owner, next step, and verification state.</p>
+  <div class="facts">
+    <div class="fact"><b>112 / 645</b><span>pages scanned / discovered</span></div>
+    <div class="fact"><b>13</b><span>grouped automated page findings</span></div>
+    <div class="fact"><b>220</b><span>PDF links found</span></div>
+    <div class="fact"><b>91 / 129</b><span>PDFs analyzed / not analyzed</span></div>
+  </div>
+  <ul>
+    <li>Six analyzed PDFs are flagged as likely still in use. Examples include untagged service forms, a scanned payment voucher, an incomplete permit document, and an encrypted file. Some “in use” signals come from a known service-page link; others come from a filename, so the source and confidence must be visible.</li>
+    <li>The report identifies document-level facts such as title, language, tagging, text availability, heading/table/figure counts, and limited text samples. It does not provide page-coordinate evidence for the reported PDF issues.</li>
+    <li>The scan catches some YouTube iframe controls, but does not inventory captions, transcripts, or audio description. Complex form completion and validation also remain human review work.</li>
+  </ul>
+  <div class="callout"><strong>Priority is a work-order signal.</strong> The PDF pipeline has triage hints, not axe-style impact severity. Sort by service-use evidence, confirmed audit findings, analysis status, and uncertainty; show the reason for each rank.</div>
+</section>
+
+<section class="section">
+  <p class="eyebrow">Target experience</p>
+  <h2>One page, one continuous workflow</h2>
+  <div class="flow">
+    <div><strong>Overview</strong><br><span class="small">Coverage and work counts</span></div>
+    <div><strong>Choose worklist view</strong><br><span class="small">PDFs or website findings</span></div>
+    <div><strong>Select a row</strong><br><span class="small">Keep the list in place</span></div>
+    <div><strong>Audit and act</strong><br><span class="small">Evidence, owner, status, verify</span></div>
+  </div>
+  <div class="decision-grid">
+    <div class="decision"><strong>Layout</strong>Overview remains above a fixed-geometry worklist. The selected audit workspace opens beside the table. No page-level navigation tabs.</div>
+    <div class="decision"><strong>Two worklist tabs</strong><em>PDFs</em> and <em>Website findings</em>. The second view includes web-form and page-media review tasks. PDF form fields and media remain nested under their PDF.</div>
+    <div class="decision"><strong>PDF highlights</strong>Render a highlight only from stored, evidence-grounded page coordinates. If no coordinates exist, show a document-level issue and ask for human review.</div>
+    <div class="decision"><strong>LLM input</strong>Start with extracted text and document structure. Ask separately before sending rendered page images. Recommendations cite evidence and never create a highlight or decision.</div>
+  </div>
+</section>
+
+<section class="section">
+  <p class="eyebrow">Implementation sequence</p>
+  <h2>Ticket order and dependencies</h2>
+  <table class="matrix">
+    <thead><tr><th>Order</th><th>Ticket</th><th>Depends on</th><th>Outcome</th></tr></thead>
+    <tbody>
+      <tr><td>01</td><td>WB-01 · Unified work-item data and API</td><td>Existing site/document storage</td><td>One paginated source for PDFs and website findings</td></tr>
+      <tr><td>02</td><td>WB-02 · Single-page workbench and two-tab table</td><td>WB-01</td><td>Overview, stable worklist, fixed pager geometry</td></tr>
+      <tr><td>03</td><td>WB-03 · Selection-linked audit workspace</td><td>WB-01, WB-02</td><td>Selected item opens beside the still-visible table</td></tr>
+      <tr><td>04</td><td>PDF-01 · Inline PDF viewer</td><td>WB-03</td><td>Saved PDF renders in the workspace</td></tr>
+      <tr><td>05</td><td>PDF-02 · Grounded location evidence and highlights</td><td>PDF-01</td><td>Only evidence-backed regions are highlighted</td></tr>
+      <tr><td>06</td><td>PDF-03 · Embedded media and PDF-form inventory</td><td>WB-01, PDF-01</td><td>Nested media and form controls become reviewable</td></tr>
+      <tr><td>07</td><td>REV-01 · Human review for forms and media</td><td>WB-01, PDF-03</td><td>Manual decisions and supporting notes are tracked</td></tr>
+      <tr><td>08</td><td>AI-01 · Evidence-grounded PDF suggestions</td><td>WB-01, PDF-02</td><td>On-demand text/structure recommendation with opt-in image path</td></tr>
+      <tr><td>09</td><td>WF-01 · Assignment and remediation states</td><td>WB-01, REV-01, AI-01</td><td>Work has an owner, history, and clear next action</td></tr>
+      <tr><td>10</td><td>WF-02 · Rescan and human verification</td><td>WF-01, PDF-02</td><td>Changed evidence is compared before a person closes work</td></tr>
+      <tr><td>11</td><td>QA-01 · Reliability, security, and accessibility</td><td>WB-02 through WF-02</td><td>Stable layout, safe file handling, keyboard-ready interface</td></tr>
+    </tbody>
+  </table>
+  <p class="small">Build order is sequential for the first usable workflow. PDF media extraction and the general website-finding endpoint can proceed in parallel after WB-01.</p>
+</section>
+
+<section class="phase">
+  <div class="phase-title"><p class="eyebrow">Phase 1 · Worklist foundation</p><h2>Build the single review surface</h2></div>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">WB-01 · BACKEND</p><h3>Persist unified audit work items and provide paginated reads</h3></div><div class="ticket-meta"><b>Priority: P0</b><br>Depends: current scan/document stores</div></div>
+    <p class="story">As a reviewer, I need one stable list of every PDF and grouped website finding so scan results and remediation decisions survive reloads.</p>
+    <h4>Scope</h4>
+    <ul><li>Define a typed work-item contract for PDF, grouped website finding, web-form review, web-media review, PDF-form review, and PDF-media review. Preserve the current URL-derived PDF ID and grouped finding key where possible.</li><li>Keep scan facts, model suggestions, human decisions, work status, owner, and append-only history as separate fields.</li><li>Expose server-paginated reads with view kind, page, page size, sort, and filters. Include total counts and coverage metadata in the response.</li><li>Return explicit states for not analyzed, skipped by cap, failed fetch, and analyzed. An unchecked item must never look like a clean item.</li><li>Keep stored PDF binaries content-addressed; avoid duplicating bytes when several links point to the same file.</li></ul>
+    <h4>Acceptance criteria</h4>
+    <ul><li>One request can return a page of work items and an accurate total without loading every row into the browser.</li><li>All 220 discovered PDFs can appear in the PDF view; 129 over-cap/unread items show their actual state and reason.</li><li>Grouped page findings retain affected URLs, examples, selectors, HTML snippets, impact, and current scan ID.</li><li>Existing PDF decisions and history load through the new contract without losing saved records.</li><li>IDs remain stable across reloads and a new scan when the underlying finding/document identity is unchanged.</li></ul>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">WB-02 · FRONTEND</p><h3>Replace top-level tabs with one-page overview and two-view worklist</h3></div><div class="ticket-meta"><b>Priority: P0</b><br>Depends: WB-01</div></div>
+    <p class="story">As a reviewer, I want scan context and all work reachable from one page while switching only the table's item type.</p>
+    <h4>Scope</h4>
+    <ul><li>Remove the Dashboard / Review queue / Scan top-level tab navigation. Use one route with overview, worklist, selected-item workspace, and scan controls in the same page.</li><li>Keep a compact overview with pages scanned/discovered, grouped website findings, PDFs found/analyzed, in-use hints, and scan date.</li><li>Add two tabs within the worklist: <strong>PDFs</strong> and <strong>Website findings</strong>. Website findings includes page findings plus web-form and web-media manual reviews. PDF-contained media and forms stay with their PDF.</li><li>Show coverage warnings near the overview, including page and PDF omissions.</li><li>Keep a new scan action on the page; place scan parameters in a disclosure or inline section that does not replace the workbench.</li></ul>
+    <h4>Acceptance criteria</h4>
+    <ul><li>The page has no top-level tab navigation or required route change to access scan, worklist, or selected-item audit.</li><li>Switching the two worklist tabs keeps the overview and selected-workspace frame in place.</li><li>Counts distinguish automated findings, manual review tasks, and PDF triage signals.</li><li>All status meaning is expressed in text and remains understandable without color.</li><li>At 320px and desktop widths, the layout reflows without page-level horizontal scrolling.</li></ul>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">WB-03 · FRONTEND + API</p><h3>Keep table geometry fixed and preserve selection through pagination</h3></div><div class="ticket-meta"><b>Priority: P0</b><br>Depends: WB-01, WB-02</div></div>
+    <p class="story">As a reviewer, I want a steady worklist so page changes and short result pages do not move the audit workspace.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Use fixed table layout and explicit column widths; clamp long names in cells and reveal full names in the selected detail.</li><li>Render a fixed number of row slots per page (recommended: 8); fill unused slots with noninteractive blanks.</li><li>Reserve a fixed-height pager footer. Changing pages, filters, and result counts does not change the worklist frame height at a fixed viewport.</li><li>Keep page number, filters, sort, selected ID, and scroll position when switching between pages; a selected item remains selected if it is still in the filtered set.</li><li>Priority sorting is deterministic. Show the reason and signal source (service link, filename hint, document issue, or not analyzed) next to each priority.</li><li>Use labels such as “High priority” or “Needs review,” not PDF “severity.” Keep axe impact labels for website findings.</li></ul>
+    <h4>Verification cases</h4>
+    <ul><li>0, 1, 7, 8, 9, and 220 items; a long filename; missing metadata; an unreadable item; different browser zoom levels.</li><li>Page forward/back does not resize the frame or drop keyboard focus.</li></ul>
+  </article>
+</section>
+
+<section class="phase">
+  <div class="phase-title"><p class="eyebrow">Phase 2 · Selected-item audit</p><h2>Open evidence beside the worklist</h2></div>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">WB-04 · FRONTEND + API</p><h3>Open selected work in an adjacent audit workspace</h3></div><div class="ticket-meta"><b>Priority: P0</b><br>Depends: WB-01 to WB-03</div></div>
+    <p class="story">As a reviewer, I want to select a row and inspect its evidence without losing my place in the list.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Clicking/activating a table row loads the detail into the right-side workspace; it does not open a dialog or a new browser tab.</li><li>The workspace shows item title, source URL, status, audit facts, next step, recommendations, owner, notes, and history.</li><li>For page findings, show the affected page and saved screenshot/evidence when available. For PDFs, show the PDF viewer and document audit.</li><li>Represent selection in the URL or history state so reload/back restores the selected row and table page.</li><li>Focus remains predictable; selected-row changes are announced to assistive technology.</li><li>On narrow screens, stack the workspace below the table and provide an in-page return-to-list link. Do not create another route.</li></ul>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">PDF-01 · FRONTEND</p><h3>Render saved PDFs in the workspace with a same-origin PDF.js viewer</h3></div><div class="ticket-meta"><b>Priority: P0</b><br>Depends: WB-04</div></div>
+    <p class="story">As a reviewer, I want the saved document beside its audit so I can compare findings with the actual page.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Render saved PDF bytes in the selected-item workspace with page navigation, zoom controls, loading/error states, and an accessible page label.</li><li>Use PDF.js for the rendered canvas/text layer so later highlights can share a page coordinate system. Keep the PDF.js worker and module assets served from the app's trusted origin.</li><li>Load only a saved file for the selected document; handle a missing/expired link by requesting a fresh one.</li><li>Keep file downloads as an explicit action. Do not automatically launch or execute attached content.</li><li>At a fixed desktop viewport, selecting different PDFs keeps the viewer frame dimensions stable; page content scrolls inside the viewer.</li><li>On narrow screens, place the viewer above audit notes and preserve single-page interaction.</li></ul>
+    <p class="small">Current code already stores PDF bytes and provides a limited URL to the saved file. The UI currently opens that file separately.</p>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">PDF-02 · ANALYZER + VIEWER</p><h3>Save page-level evidence anchors and render only grounded highlights</h3></div><div class="ticket-meta"><b>Priority: P1</b><br>Depends: PDF-01</div></div>
+    <p class="story">As a reviewer, I want a highlighted region to correspond to a concrete scan or human-review observation.</p>
+    <h4>Scope and acceptance criteria</h4>
+    <ul><li>Add evidence records with document hash, page index, issue type, source method, excerpt or structure reference, optional normalized rectangle, confidence, and evidence ID.</li><li>Extract PDF text item positions where available. Add reliable mapping from supported tagged structure/annotations to page geometry where feasible.</li><li>Store coordinates in normalized page space so highlights remain aligned across viewer zoom and resizing.</li><li>Clicking an evidence item navigates to its page and focuses the stored rectangle. The overlay does not cover the document controls or obscure the affected content.</li><li>Render a highlight only when the saved evidence has a valid page and coordinates. Missing coordinates show “Document-level finding; no exact location saved” with a human-review action.</li><li>Never let an LLM invent page numbers, object IDs, or coordinates. A model can refer only to evidence IDs supplied to it.</li><li>For image-only/scanned pages without OCR anchors, show the document preview and request human review. OCR-based highlighting can be a later ticket.</li></ul>
+  </article>
+</section>
+
+<section class="phase">
+  <div class="phase-title"><p class="eyebrow">Phase 3 · PDF forms and embedded media</p><h2>Make document-contained interactions visible</h2></div>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">PDF-03 · ANALYZER</p><h3>Inventory PDF interactive form fields and embedded media assets</h3></div><div class="ticket-meta"><b>Priority: P1</b><br>Depends: WB-01, PDF-01</div></div>
+    <p class="story">As a reviewer, I want interactive fields and audio/video inside a PDF to appear under that PDF's audit.</p>
+    <h4>Scope</h4>
+    <ul><li>Inspect AcroForm widgets and field dictionaries; record field type, name, tooltip/alternate label, required/read-only flags, page, and widget rectangle when available. Do not claim full form accessibility from metadata alone.</li><li>Enumerate multimedia annotations, including PDF 2.0 RichMedia assets and legacy screen/movie/sound annotations. Inspect the embedded-files name tree and page file-attachment annotations for media files.</li><li>Record media kind, filename, MIME type, annotation page/rectangle, title/description metadata, and any associated caption/transcript files detected by format/association.</li><li>Keep regular file attachments distinct from playable media. Do not automatically execute embedded files or active content. Offer explicit download or a sandboxed, allowlisted preview where supported.</li></ul>
+    <h4>Acceptance criteria</h4>
+    <ul><li>PDF detail shows nested sections for “Form fields” and “Embedded media” only when present; no extra top-level worklist row per media asset by default.</li><li>For each field/media object, the audit links to a page location only when the parser supplies a reliable annotation/widget rectangle.</li><li>Unsupported, encrypted, malformed, or ambiguous objects are reported as “Could not inspect; human review required,” with the parser reason.</li><li>Media presence is not equated with missing captions. The UI separately records whether captions, transcript/media alternative, and audio description were manually checked.</li></ul>
+    <p class="small">PDF 2.0 documents RichMedia annotations for embedded audio/video. PDF Association guidance recommends searching both embedded-file name trees and page annotations when enumerating associated files. Legacy sound/movie annotations are also worth recognizing for older PDFs.</p>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">REV-01 · FRONTEND + API</p><h3>Record guided human reviews for complex forms and media</h3></div><div class="ticket-meta"><b>Priority: P1</b><br>Depends: WB-01, PDF-03</div></div>
+    <p class="story">As a reviewer, I need a place to test end-to-end interactions and media alternatives that automated checks cannot judge.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Provide review templates for web forms, PDF forms, web media, and PDF-embedded media.</li><li>Form checks cover keyboard operation, field names/instructions, required/error messaging, correction, and successful completion. Include a “cannot complete safely” result and evidence/note field.</li><li>Media checks cover keyboard/player operation, captions for speech and meaningful sound, transcript or time-based alternative where applicable, and audio description/visual alternative where applicable.</li><li>Each check supports Pass, Needs work, Not checked, and Not applicable, with reviewer, date, note, and optional evidence attachment.</li><li>Store the applicable criterion/reference for each checklist item, but label all results as human review records rather than automated conformance verdicts.</li><li>Allow a reviewer to create a manual review task when the scan finds a form, media item, or embedded PDF feature with incomplete evidence.</li></ul>
+    <p class="small">Use WCAG2ICT/WCAG media criteria as review references for non-web documents. The review records observations; applicability and conformance remain a separate human determination.</p>
+  </article>
+</section>
+
+<section class="phase">
+  <div class="phase-title"><p class="eyebrow">Phase 4 · Recommendations and remediation</p><h2>Ground suggestions and track ownership</h2></div>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">AI-01 · MODEL SERVICE</p><h3>Generate on-demand recommendations from selected-PDF text and structure</h3></div><div class="ticket-meta"><b>Priority: P1</b><br>Depends: WB-01, PDF-02</div></div>
+    <p class="story">As a reviewer, I want a practical remediation suggestion with traceable evidence and a clear handoff to human judgment.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Call the configured model only after the reviewer requests a suggestion for the selected PDF. Keep existing no-key behavior and the ability to proceed without a model.</li><li>Default input is extracted text, structure facts, source URL/use hints, and saved evidence. Do not send rendered pages by default.</li><li>Before rendered-page/image input, show a separate disclosure naming the content sent and model provider; require explicit opt-in for that request.</li><li>Require structured output with recommendation, evidence IDs/page references, confidence, assumptions, and an explicit “human review required” field.</li><li>Validate every referenced evidence ID against the request. Reject unsupported citations/coordinates and show a model error without dropping the reviewer’s existing notes.</li><li>Show model text as a suggestion. It cannot decide archive, pass a checklist, close work, or create a highlight without human action.</li><li>Persist provider/model, request time, input mode (text/structure or opted-in images), output, and approval/edit history.</li></ul>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">WF-01 · WORKFLOW + API</p><h3>Extend decisions, assignment, and history to every work-item type</h3></div><div class="ticket-meta"><b>Priority: P1</b><br>Depends: WB-01, REV-01, AI-01</div></div>
+    <p class="story">As a remediation lead, I want work assigned to our team or routed to the site owner/vendor and tracked through completion.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Use explicit states: To review, Ready to fix, In progress, Ready to verify, Verified, and Closed after a documented archive/replace/accepted decision.</li><li>Support owner values for MyceliaCheck remediation team, site owner/agency, and vendor; allow reassignment with a history entry.</li><li>Keep system facts, AI suggestions, human decisions, and human review outcomes separately identifiable.</li><li>Every change records actor, timestamp, action, and optional note. Notes and decisions are editable through explicit new history entries, not silent overwrite.</li><li>PDF actions retain Fix, Archive review, Keep, Replace, and Verify semantics. Website findings and manual review items get analogous remediation states without reusing PDF-only decisions.</li><li>Allow the selected-item pane to change status/owner and add a note without leaving the page. Keep CSV export for worklists/history.</li></ul>
+  </article>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">WF-02 · SCAN + API</p><h3>Rescan assigned work and require a human verification step</h3></div><div class="ticket-meta"><b>Priority: P1</b><br>Depends: WF-01, PDF-02</div></div>
+    <p class="story">As a reviewer, I want to see whether a fix changed the live artifact and decide whether it is resolved.</p>
+    <h4>Acceptance criteria</h4>
+    <ul><li>For PDFs, reuse the current download/hash/analyze flow and compare document-level facts plus evidence IDs/locations when available.</li><li>For website findings, rescan the affected URL(s) and compare the same stable finding key and coverage; report “not rechecked” where a page was not scanned.</li><li>Show before/after values and whether the issue remains, changed, or could not be rechecked.</li><li>A model or rescan cannot set Verified. A person reviews evidence and confirms or reopens work.</li><li>If the item still has the same detected issue, return it to In progress with an explanation and new history entry.</li></ul>
+  </article>
+</section>
+
+<section class="phase">
+  <div class="phase-title"><p class="eyebrow">Phase 5 · Product quality</p><h2>Make the workbench stable, safe, and usable</h2></div>
+  <article class="ticket">
+    <div class="ticket-header"><div><p class="ticket-id">QA-01 · QUALITY + SECURITY</p><h3>Verify accessible interaction, predictable layout, and safe document handling</h3></div><div class="ticket-meta"><b>Priority: P0</b><br>Depends: all prior tickets</div></div>
+    <h4>Acceptance criteria</h4>
+    <ul><li>Keyboard-only reviewer can switch the two worklist tabs, paginate, select an item, navigate PDF pages/highlights, assign work, and record a review.</li><li>Screen-reader output identifies table headers, current tab/row, selected file, page number, highlight, status changes, and model suggestion state.</li><li>Focus remains visible and returns to the selected row after closing/stacking the detail workspace.</li><li>At a fixed viewport, empty/short/full pages have the same worklist width and height; long PDF titles never expand a row.</li><li>Exercise large worklists, pagination boundaries, missing/expired file URLs, unreadable/encrypted PDFs, model failures, and PDF.js worker errors.</li><li>Use expiring authenticated/signed file access. Do not execute embedded scripts/files. Do not send PDF content to a model except under the selected request and recorded input mode.</li><li>Run app-level accessibility checks and a human keyboard/screen-reader smoke review; automated tests supplement that review.</li></ul>
+  </article>
+  <div class="callout"><strong>MVP boundary:</strong> The workbench can inventory media/form objects, guide manual review, show grounded highlights, and track remediation. OCR of scanned pages, automatic caption-quality judgment, arbitrary media execution, CMS write-back, and multimodal page analysis are follow-on work unless explicitly pulled into scope.</div>
+</section>
+
+<section class="phase">
+  <div class="phase-title"><p class="eyebrow">References and implementation notes</p><h2>Grounding for the tickets</h2></div>
+  <ul class="sources">
+    <li><strong>Current project:</strong> <code>scanner/src/web/index.html</code> and <code>scanner/src/web/app.js</code> define the three tabs, PDF queue, dialog, and “Open the saved file” link. <code>scanner/src/documents.ts</code> and <code>scanner/src/storage.ts</code> store PDF bytes and records. <code>scanner/src/pdf.ts</code> reads PDF text/metadata/structure; <code>scanner/src/review.ts</code> sends text/structure to the model; <code>scanner/src/workflow.ts</code> implements PDF rescan behavior.</li>
+    <li><strong>PDF media structure:</strong> <a href="https://pdfa.org/wp-content/uploads/2021/03/PDF20_AN003-ObjectMetadataLocations.pdf">PDF Association, PDF 2.0 Application Note 003</a> describes video/audio assets through RichMedia annotations. <a href="https://pdfa.org/download-area/publications/PDF20_AN002-AF.pdf">Application Note 002</a> recommends checking embedded-file name trees and page annotation entries when identifying associated files, and calls out the security implications of embedded files.</li>
+    <li><strong>PDF accessibility structure:</strong> <a href="https://pdfa.org/wp-content/uploads/2024/02/Well-Tagged-PDF-WTPDF-1.0.pdf">PDF Association, Well-Tagged PDF 1.0</a> describes PDF 2.0 multimedia features and notes older sound/movie annotation forms. Use this as a parser compatibility reference, not as the product's conformance verdict.</li>
+    <li><strong>Media review criteria:</strong> <a href="https://www.w3.org/TR/wcag2ict-22/">W3C WCAG2ICT</a> explains how WCAG media criteria apply to non-web documents and software; <a href="https://www.w3.org/TR/WCAG21/">WCAG 2.1</a> defines captions, media alternatives, and audio description criteria. Applicability still needs human review.</li>
+  </ul>
+  <p class="footer-note">This ticket packet describes a product implementation plan based on the supplied draft report and repository state. Scan results, model recommendations, and human determinations should remain distinct in the product.</p>
+</section>
+</body>
+</html>
