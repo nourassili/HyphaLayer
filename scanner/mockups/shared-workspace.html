@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: shared remediation workspace (Santa Fe)</title>
+<style>
+:root {
+  --ground:#edf1ec; --surface:#fcfdfb; --sunk:#e3e9e3; --ink:#15231f; --muted:#53635d; --line:#d0d9d2; --line-strong:#8a9a93;
+  --thread:#1f6b56; --action:#14493d; --on-action:#f7faf8; --focus:#0b62a4;
+  --city:#a66a00; --city-ink:#704600; --city-tint:#fbf0d6;
+  --agency:#25689f; --agency-ink:#19507f; --agency-tint:#e3eef8;
+  --vendor:#7a4aa3; --vendor-ink:#62398a; --vendor-tint:#eee7f6;
+  --bad:#a8322f; --bad-ink:#8f2224; --bad-tint:#fbe7e4;
+  --done:#1f6b56; --done-ink:#17503f; --done-tint:#dff0e8;
+  --serif:"Source Serif 4",Charter,"Iowan Old Style",Georgia,serif; --sans:"Public Sans","Avenir Next","Segoe UI",system-ui,sans-serif;
+  --r:6px;
+}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:400 15px/1.55 var(--sans)}
+h1,h2,h3,h4{font-family:var(--serif);font-weight:600;line-height:1.2;margin:0}
+p{margin:0}
+ul,ol{margin:0;padding:0;list-style:none}
+a{color:var(--action);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+[hidden]{display:none!important}
+.mock-note{background:#15231f;color:#f7faf8;font-size:13px;padding:8px 24px}
+.mock-note b{color:#f0bd6b}
+.wrap{max-width:76rem;margin:0 auto;padding:0 24px}
+
+/* top bar */
+.top{background:var(--surface);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px 32px;padding-top:14px}
+.brand{display:flex;gap:10px;align-items:center;padding-bottom:12px}
+.brand b{font:700 19px var(--serif);color:var(--thread)}
+.client{padding-bottom:12px;color:var(--muted);font-size:14px}
+.client strong{color:var(--ink)}
+.tabs{display:flex;gap:4px;margin-left:auto;flex-wrap:wrap}
+.tab{font:600 14px var(--sans);background:none;border:0;border-bottom:3px solid transparent;padding:10px 12px;color:var(--muted);cursor:pointer}
+.tab[aria-selected=true]{color:var(--ink);border-color:var(--thread)}
+.tab .n{display:inline-block;min-width:20px;padding:0 6px;border-radius:10px;background:var(--city-tint);color:var(--city-ink);font-size:12px;margin-left:4px}
+
+main{padding:28px 0 64px}
+.head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.head h2{font-size:28px}
+.head p{color:var(--muted);margin-top:6px;max-width:44rem}
+.btn{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:7px 14px;border-radius:var(--r);border:1px solid var(--action);background:var(--action);color:var(--on-action);font:600 14px var(--sans);cursor:pointer;text-decoration:none}
+.btn.q{background:transparent;color:var(--action);border-color:var(--line-strong)}
+.btn.s{min-height:32px;padding:4px 10px;font-size:13px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:20px}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+.grid{display:grid;gap:16px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:900px){.g2,.g3,.g4{grid-template-columns:1fr}}
+.kicker{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.big{font:600 34px/1.1 var(--serif)}
+
+/* who-owns-it tags: always word + dot */
+.who{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700;padding:2px 8px;border-radius:10px;white-space:nowrap}
+.who::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.who.city{background:var(--city-tint);color:var(--city-ink)}
+.who.agency{background:var(--agency-tint);color:var(--agency-ink)}
+.who.vendor{background:var(--vendor-tint);color:var(--vendor-ink)}
+.who.done{background:var(--done-tint);color:var(--done-ink)}
+.who.bad{background:var(--bad-tint);color:var(--bad-ink)}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border:1px solid var(--line);border-radius:4px;color:var(--muted);background:var(--surface)}
+code,.mono{font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+
+/* deadline strip */
+.deadline{display:grid;grid-template-columns:auto 1fr;gap:24px;align-items:center}
+.bar{height:14px;border-radius:7px;background:var(--sunk);overflow:hidden;display:flex}
+.bar span{display:block;height:100%}
+.legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;font-size:13px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+
+/* coverage callout */
+.callout{border-left:4px solid var(--city);background:var(--surface);padding:14px 18px;border-radius:0 8px 8px 0;display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}
+.callout.info{border-color:var(--agency)}
+
+/* area cards */
+.area h3{font-size:18px;margin-bottom:4px}
+.meter{display:flex;gap:2px;margin:12px 0 8px}
+.meter span{height:8px;flex:1;border-radius:2px;background:var(--sunk)}
+.meter span.on{background:var(--thread)}
+.area dl{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin:10px 0 0;font-size:14px}
+.area dt{color:var(--muted)} .area dd{margin:0;font-weight:600;text-align:right}
+
+/* waiting lists */
+.waiting li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.waiting li:first-child{border-top:0}
+.waiting h3{font-size:17px;margin-bottom:10px;display:flex;gap:10px;align-items:center}
+
+/* decision groups */
+.dgroup{display:grid;grid-template-columns:1fr auto;gap:16px;align-items:start}
+.dgroup + .dgroup{margin-top:12px}
+.dgroup h3{font-size:18px}
+.suggest{margin-top:10px;padding:10px 12px;background:var(--sunk);border-radius:var(--r);font-size:14px}
+.suggest b{font-weight:700}
+.checks{margin-top:10px;font-size:14px}
+.checks li{padding-left:22px;position:relative;margin-top:4px}
+.checks li::before{content:"";position:absolute;left:2px;top:5px;width:12px;height:12px;border:1.5px solid var(--line-strong);border-radius:3px}
+.checks li.ok::before{background:var(--thread);border-color:var(--thread)}
+.actions{display:flex;flex-direction:column;gap:6px;min-width:13rem}
+.sample{margin-top:8px;font-size:13px;color:var(--muted)}
+
+/* work list */
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.chip{font:600 13px var(--sans);padding:5px 11px;border-radius:16px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+.split{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:16px;align-items:start}
+@media (max-width:1000px){.split{grid-template-columns:1fr}}
+.items{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.item{display:block;width:100%;text-align:left;font:inherit;color:inherit;background:none;border:0;border-top:1px solid var(--line);padding:14px 16px;cursor:pointer}
+.item:first-child{border-top:0}
+.item[aria-current=true]{background:var(--agency-tint);box-shadow:inset 4px 0 0 var(--agency)}
+.item .t{font-weight:650;display:block;margin-bottom:6px}
+.item .m{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted)}
+.sev{font-size:12px;font-weight:700}
+.sev.high{color:var(--bad-ink)}
+.detail h3{font-size:22px}
+.steps{display:flex;margin:16px 0 18px;counter-reset:s}
+.steps li{flex:1;position:relative;padding-top:22px;font-size:12px;color:var(--muted);text-align:center}
+.steps li::before{content:"";position:absolute;top:6px;left:0;right:0;height:3px;background:var(--sunk)}
+.steps li::after{content:"";position:absolute;top:1px;left:50%;margin-left:-6px;width:13px;height:13px;border-radius:50%;background:var(--surface);border:2px solid var(--line-strong)}
+.steps li.past::before,.steps li.now::before{background:var(--thread)}
+.steps li.past::after{background:var(--thread);border-color:var(--thread)}
+.steps li.now::after{border-color:var(--thread);border-width:4px}
+.steps li.now{color:var(--ink);font-weight:700}
+.facts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
+.facts div{background:var(--sunk);border-radius:var(--r);padding:8px 10px}
+.facts b{display:block;font:600 18px var(--serif)}
+.facts span{font-size:12px;color:var(--muted)}
+.sect{margin-top:18px}
+.sect h4{font:700 13px var(--sans);text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:8px}
+pre.diff{margin:0;background:#f6f8f6;border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;overflow-x:auto;font:12.5px/1.5 ui-monospace,Menlo,monospace}
+pre.diff .del{color:var(--bad-ink);background:var(--bad-tint);display:block}
+pre.diff .add{color:var(--done-ink);background:var(--done-tint);display:block}
+.where li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--line);font-size:14px}
+.thread li{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+.thread .when{grid-column:2;font-size:12px;color:var(--muted)}
+.avatar{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;grid-row:span 2}
+.avatar.city{background:var(--city-tint);color:var(--city-ink)}
+.avatar.agency{background:var(--agency-tint);color:var(--agency-ink)}
+.avatar.sys{background:var(--sunk);color:var(--muted)}
+.reply{display:flex;gap:8px;margin-top:10px}
+.reply input{flex:1;min-height:38px;border:1px solid var(--line-strong);border-radius:var(--r);padding:6px 10px;font:inherit}
+
+/* tables */
+table{border-collapse:collapse;width:100%;font-size:14px}
+caption{text-align:left;font:600 17px var(--serif);padding-bottom:8px}
+th,td{text-align:left;padding:10px;border-top:1px solid var(--line);vertical-align:top}
+thead th{border-top:0;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+td .sub{display:block;font-size:12.5px;color:var(--muted)}
+.pass{color:var(--done-ink);font-weight:700}
+.fail{color:var(--bad-ink);font-weight:700}
+.unk{color:var(--city-ink);font-weight:700}
+
+/* report */
+.paper{background:#fff;border:1px solid var(--line);border-radius:4px;padding:40px 48px;max-width:52rem;margin:0 auto;box-shadow:0 10px 30px rgba(20,40,30,.06)}
+.paper h3{font-size:20px;margin:28px 0 8px}
+.paper p+p{margin-top:8px}
+.paper ul.dots{list-style:disc;padding-left:20px}
+.paper ul.dots li{margin-top:4px}
+.sign{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:28px}
+.sign div{border-top:1px solid var(--ink);padding-top:6px;font-size:13px;color:var(--muted)}
+</style>
+</head>
+<body>
+<p class="mock-note"><b>Mockup.</b> Static, using the Santa Fe scan of 2026-11-20. Buttons don't save anything. Click the tabs and the work items.</p>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2.5 19c4 0 5.5-7 9.5-7s5.5 7 9.5 7M12 12V4M12 12c-2-3.5-5-4.5-8.5-4.5M12 12c2-3.5 5-4.5 8.5-4.5" fill="none" stroke="#1f6b56" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <b>MyceliaCheck</b>
+    </div>
+    <p class="client"><strong>City of Santa Fe</strong> · with Hyphalayer · signed in as <strong>Maria (City ADA coordinator)</strong></p>
+    <nav class="tabs" role="tablist" aria-label="Workspace">
+      <button class="tab" role="tab" aria-selected="true" aria-controls="p-overview" id="t-overview">Overview</button>
+      <button class="tab" role="tab" aria-selected="false" aria-controls="p-decide" id="t-decide" tabindex="-1">Decisions <span class="n">5</span></button>
+      <button class="tab" role="tab" aria-selected="false" aria-controls="p-work" id="t-work" tabindex="-1">Fixes</button>
+      <button class="tab" role="tab" aria-selected="false" aria-controls="p-journeys" id="t-journeys" tabindex="-1">Services &amp; media</button>
+      <button class="tab" role="tab" aria-selected="false" aria-controls="p-report" id="t-report" tabindex="-1">Progress report</button>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+<!-- ============ OVERVIEW ============ -->
+<section id="p-overview" role="tabpanel" aria-labelledby="t-overview">
+  <div class="head">
+    <div>
+      <h2>Where Santa Fe stands</h2>
+      <p>Everything the scan found, sorted into the things you decide, the things we fix, and the things an outside company has to change.</p>
+    </div>
+    <div class="row"><a class="btn q" href="#">Download progress report</a><a class="btn" href="#">Scan again</a></div>
+  </div>
+
+  <div class="card deadline">
+    <div>
+      <p class="kicker">Compliance date</p>
+      <p class="big">157 days</p>
+      <p class="muted small">until April 26, 2027 (population over 50,000)</p>
+    </div>
+    <div>
+      <p><strong>38 of 61 work items closed or decided.</strong> At this pace you finish around <strong>March 2</strong>, 8 weeks before the deadline.</p>
+      <div class="bar" style="margin-top:10px" role="img" aria-label="Signed off 14, fixed and waiting for sign-off 9, in progress 15, waiting on a decision 18, not started 5">
+        <span style="width:23%;background:var(--done)"></span>
+        <span style="width:15%;background:#5c9e86"></span>
+        <span style="width:25%;background:var(--agency)"></span>
+        <span style="width:29%;background:var(--city)"></span>
+        <span style="width:8%;background:var(--line-strong)"></span>
+      </div>
+      <div class="legend" aria-hidden="true">
+        <span><i style="background:var(--done)"></i>Signed off 14</span>
+        <span><i style="background:#5c9e86"></i>Fixed, needs sign-off 9</span>
+        <span><i style="background:var(--agency)"></i>We're fixing 15</span>
+        <span><i style="background:var(--city)"></i>Waiting on your decision 18</span>
+        <span><i style="background:var(--line-strong)"></i>Not started 5</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="callout" style="margin-top:16px">
+    <p><strong>This scan covers 17% of the site.</strong> 112 of 645 pages and 91 of 220 PDFs were checked. Numbers below will grow once the rest is scanned.</p>
+    <a class="btn s q" href="#">Scan the other 533 pages</a>
+  </div>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card waiting">
+      <h3><span class="who city">Waiting on you</span> 5 decisions, about 40 min</h3>
+      <ul>
+        <li><span>Archive 104 closed bid documents in <code>/media/rfps_docs/</code>?</span><a href="#" data-goto="t-decide">Decide</a></li>
+        <li><span>Underline links in body text (changes the site's look)</span><a href="#" data-goto="t-work">Approve</a></li>
+        <li><span>Who owns sustainability.santafenm.gov?</span><a href="#">Answer</a></li>
+        <li><span>Sign off on 9 fixes we finished</span><a href="#">Review</a></li>
+        <li><span>Confirm which 3 videos need Spanish captions</span><a href="#" data-goto="t-journeys">Check</a></li>
+      </ul>
+    </div>
+    <div class="card waiting">
+      <h3><span class="who agency">Hyphalayer is on it</span> 15 in progress</h3>
+      <ul>
+        <li><span>Library testimonials slider: label the 13 radio buttons</span><span class="who agency">Fixing</span></li>
+        <li><span>Pay utility bill link: name matches the visible text</span><span class="who agency">Fixing</span></li>
+        <li><span>6 PDFs people still use (W-4, permit status, refuse credit…)</span><span class="who agency">2 of 6 done</span></li>
+        <li><span>Unreadable PDFs: checking 19 links by hand</span><span class="who agency">Checking</span></li>
+      </ul>
+      <h3 style="margin-top:16px"><span class="who vendor">Outside company</span> 2 requests sent</h3>
+      <ul>
+        <li><span>Paymentus (bill pay): keyboard check of the payment form</span><span class="small muted">sent Nov 18</span></li>
+        <li><span>YouTube embed problems: not yours to fix, we show captions instead</span><span class="small muted">no action</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h3 style="margin:28px 0 12px;font-size:20px">By area</h3>
+  <div class="grid g4">
+    <div class="card area">
+      <p class="kicker">Web pages</p><h3>9 fixes</h3>
+      <p class="muted small">Grouped from 158 failing elements</p>
+      <div class="meter" aria-hidden="true"><span class="on"></span><span class="on"></span><span class="on"></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <dl><dt>Site template</dt><dd>2</dd><dt>Page content</dt><dd>6</dd><dt>Other subsite</dt><dd>1</dd></dl>
+    </div>
+    <div class="card area">
+      <p class="kicker">Documents</p><h3>220 PDFs</h3>
+      <p class="muted small">Most can be archived, not fixed</p>
+      <div class="meter" aria-hidden="true"><span class="on"></span><span class="on"></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <dl><dt>Fix (still in use)</dt><dd>6</dd><dt>Likely archive</dt><dd>170</dd><dt>Not checked yet</dt><dd>44</dd></dl>
+    </div>
+    <div class="card area">
+      <p class="kicker">Video &amp; audio</p><h3>3 videos</h3>
+      <p class="muted small">Plus meeting recordings on CivicClerk</p>
+      <div class="meter" aria-hidden="true"><span></span><span></span><span></span></div>
+      <dl><dt>Captions checked</dt><dd>0 of 3</dd><dt>Transcripts</dt><dd>none</dd><dt>Meeting videos</dt><dd>not scanned</dd></dl>
+    </div>
+    <div class="card area">
+      <p class="kicker">Services &amp; forms</p><h3>5 tasks</h3>
+      <p class="muted small">Things residents come to the site to do</p>
+      <div class="meter" aria-hidden="true"><span class="on"></span><span></span><span></span><span></span><span></span></div>
+      <dl><dt>Fully tested</dt><dd>1</dd><dt>Automated only</dt><dd>3</dd><dt>Run by an outside company</dt><dd>1</dd></dl>
+    </div>
+  </div>
+</section>
+
+<!-- ============ DECISIONS ============ -->
+<section id="p-decide" role="tabpanel" aria-labelledby="t-decide" hidden>
+  <div class="head">
+    <div>
+      <h2>Decisions only the city can make</h2>
+      <p>We grouped the 220 PDFs by what they are, so most can be decided at once. Each group shows what we suggest and what has to be true for the archive exception to apply. Archiving is your decision, and it's logged with your name and the date.</p>
+    </div>
+  </div>
+
+  <div class="card dgroup">
+    <div>
+      <p class="kicker">104 files · /media/rfps_docs/ · dated 2021–2024</p>
+      <h3>Closed bids, RFPs and their amendments</h3>
+      <div class="suggest"><b>We suggest: archive.</b> Every file is dated before the compliance date, no service page links to it, and the bid numbers (22-, 23-, 24-) are past their due dates. You can delete these instead if you don't need to keep them.</div>
+      <ul class="checks">
+        <li class="ok">Created before April 26, 2027</li>
+        <li class="ok">Not linked from a service page</li>
+        <li>No open solicitation among them (check: 24-44-A and 24-45-A are 2024 funding rounds)</li>
+        <li>They go in a section clearly labeled "Archive" and are not changed after that</li>
+      </ul>
+      <p class="sample">Includes: ITB_23-27-B_Vegetation_Managment…, RFP_24-04-P_CRM_System_Final, Canada_Rincon_Spec_Book… <a href="#">See all 104</a></p>
+    </div>
+    <div class="actions">
+      <button class="btn">Archive all 104</button>
+      <button class="btn q">Archive all except…</button>
+      <button class="btn q">Review one by one</button>
+    </div>
+  </div>
+
+  <div class="card dgroup">
+    <div>
+      <p class="kicker">52 files · council resolutions (R) and ordinances (O) · 2023–2026</p>
+      <h3>Adopted resolutions and ordinances</h3>
+      <div class="suggest"><b>We suggest: archive, with an "ask for an accessible copy" notice.</b> These are records, not forms. 31 of them are locked with encryption, so screen readers may not read them at all. Keep the ones still in force on the live site and we'll fix those.</div>
+      <ul class="checks">
+        <li class="ok">Not linked from a service page</li>
+        <li>Mark the ones still in force (for example 2026-17 Records Retention, 2026-21 FY27 Budget)</li>
+      </ul>
+    </div>
+    <div class="actions">
+      <button class="btn">Archive, I'll mark exceptions</button>
+      <button class="btn q">Review one by one</button>
+    </div>
+  </div>
+
+  <div class="card dgroup">
+    <div>
+      <p class="kicker">26 issues · Senior Scene newsletter · Dec 2024 – Nov 2026</p>
+      <h3>Senior Scene back issues</h3>
+      <div class="suggest"><b>We suggest: archive the past issues and fix the current issue.</b> Seniors are a key audience. Going forward, publish each issue as a web page as well as a PDF, so the next one is accessible from day one.</div>
+    </div>
+    <div class="actions">
+      <button class="btn">Archive 25, fix November</button>
+      <button class="btn q">Something else</button>
+    </div>
+  </div>
+
+  <div class="card dgroup">
+    <div>
+      <p class="kicker">6 files · linked from service pages</p>
+      <h3>Forms and guides people still use</h3>
+      <div class="suggest"><b>We suggest: we fix these.</b> W-4: replace with a link to the IRS's own accessible form. Refuse Vacancy Credit Application, High-End Excise Tax voucher: rebuild as web forms (the voucher is a scanned image). Permit Status guide, Employee Calendar: add a title, fix the headings, tag the tables.</div>
+    </div>
+    <div class="actions">
+      <button class="btn">Approve the plan</button>
+      <button class="btn q">Change a file</button>
+    </div>
+  </div>
+
+  <div class="card dgroup">
+    <div>
+      <p class="kicker">Website owner</p>
+      <h3>sustainability.santafenm.gov blocks zooming</h3>
+      <div class="suggest">This subsite runs on a different system from santafenm.gov, so we don't know who can change it. Tell us who runs it. We'll send them the one-line fix, or make it ourselves if we have access.</div>
+    </div>
+    <div class="actions">
+      <button class="btn q">The city runs it</button>
+      <button class="btn q">An outside company does</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ FIXES ============ -->
+<section id="p-work" role="tabpanel" aria-labelledby="t-work" hidden>
+  <div class="head">
+    <div>
+      <h2>Fixes</h2>
+      <p>One item per change to make, not per error. One stylesheet change fixes 127 link errors on 18 pages, so it's one item.</p>
+    </div>
+    <a class="btn q" href="#">Export for the web team (CSV / Jira)</a>
+  </div>
+  <div class="filters" role="group" aria-label="Show">
+    <button class="chip" aria-pressed="true">All 9</button>
+    <button class="chip" aria-pressed="false">Waiting on city 1</button>
+    <button class="chip" aria-pressed="false">Hyphalayer fixing 4</button>
+    <button class="chip" aria-pressed="false">Needs sign-off 2</button>
+    <button class="chip" aria-pressed="false">Outside company 1</button>
+    <button class="chip" aria-pressed="false">Not your problem 1</button>
+  </div>
+
+  <div class="split">
+    <div class="items" id="items">
+      <button class="item" aria-current="true" data-item="0">
+        <span class="t">Library testimonials slider has 13 unlabeled radio buttons</span>
+        <span class="m"><span class="sev high">Blocks screen readers</span> · 1 page · <span class="who agency">Fixing</span></span>
+      </button>
+      <button class="item" data-item="1">
+        <span class="t">Links in body text look like plain text unless you can see color</span>
+        <span class="m"><span class="sev">Serious</span> · 127 elements · 18 pages · <span class="who city">Needs approval</span></span>
+      </button>
+      <button class="item" data-item="2">
+        <span class="t">"Pay your utility bill" is announced as "New Window"</span>
+        <span class="m"><span class="sev high">On a payment task</span> · home page · <span class="who agency">Fixing</span></span>
+      </button>
+      <button class="item">
+        <span class="t">Solicitation category menu has broken list markup</span>
+        <span class="m"><span class="sev">Serious</span> · 6 pages · <span class="who done">Fixed, needs sign-off</span></span>
+      </button>
+      <button class="item">
+        <span class="t">Zoom disabled on sustainability.santafenm.gov</span>
+        <span class="m"><span class="sev">Moderate</span> · subsite · <span class="who city">Who owns it?</span></span>
+      </button>
+      <button class="item" data-item="3">
+        <span class="t">YouTube player problems inside the "Connect" embeds</span>
+        <span class="m">9 elements · <span class="who vendor">Not your problem</span></span>
+      </button>
+    </div>
+
+    <div class="card detail" id="detail" aria-live="polite"></div>
+  </div>
+</section>
+
+<!-- ============ SERVICES & MEDIA ============ -->
+<section id="p-journeys" role="tabpanel" aria-labelledby="t-journeys" hidden>
+  <div class="head">
+    <div>
+      <h2>Services and media</h2>
+      <p>A page can pass every automated check and still keep someone from paying a bill. These are the tasks residents come to the site to do, checked from start to finish, plus every video we found.</p>
+    </div>
+    <a class="btn q" href="#">Add a task</a>
+  </div>
+
+  <div class="card">
+    <table>
+      <caption>Resident tasks</caption>
+      <thead><tr><th scope="col">Task</th><th scope="col">Automated</th><th scope="col">Keyboard only</th><th scope="col">Screen reader</th><th scope="col">Errors &amp; time limits</th><th scope="col">Who</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Pay a utility bill<span class="sub">Home → Paymentus (outside site)</span></th><td class="fail">1 issue</td><td class="unk">Asked Paymentus</td><td class="unk">Asked Paymentus</td><td class="unk">Asked Paymentus</td><td><span class="who vendor">Paymentus</span></td></tr>
+        <tr><th scope="row">Apply for a building permit<span class="sub">Building permits → Citizen Self Service, 4 PDF guides</span></th><td class="pass">Pass</td><td class="unk">Scheduled Nov 24</td><td class="unk">Not tested</td><td class="unk">Not tested</td><td><span class="who agency">Hyphalayer</span></td></tr>
+        <tr><th scope="row">Apply for a city job<span class="sub">How to apply → outside job site</span></th><td class="fail">1 issue</td><td class="pass">Pass</td><td class="unk">Not tested</td><td class="unk">Not tested</td><td><span class="who agency">Hyphalayer</span></td></tr>
+        <tr><th scope="row">Ask for a refuse vacancy credit<span class="sub">Utility billing → PDF form (untagged)</span></th><td class="fail">PDF form</td><td class="fail">Can't fill it in</td><td class="fail">Can't read it</td><td>n/a</td><td><span class="who agency">Rebuild as web form</span></td></tr>
+        <tr><th scope="row">Find a library program<span class="sub">Library services division</span></th><td class="fail">2 issues</td><td class="pass">Pass</td><td class="pass">Pass, slider aside</td><td>n/a</td><td><span class="who done">Tested Nov 19</span></td></tr>
+      </tbody>
+    </table>
+    <p class="small muted" style="margin-top:10px">Forms found but not part of a task yet: report a bug, newsletter signup, site search. <a href="#">Turn one into a task</a></p>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <table>
+      <caption>Video and audio</caption>
+      <thead><tr><th scope="col">Media</th><th scope="col">Captions</th><th scope="col">Caption language</th><th scope="col">Audio description</th><th scope="col">Next step</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Debora: Stories for Change (ES)<span class="sub">YouTube · /community-services/connect</span></th><td class="unk">Auto-generated only</td><td>Spanish video, no Spanish captions found</td><td class="unk">Check: is anything shown but not said?</td><td><span class="who agency">We write captions</span></td></tr>
+        <tr><th scope="row">Saira: Stories for a Change (ES)<span class="sub">YouTube · /community-services/connect</span></th><td class="unk">Auto-generated only</td><td>Spanish</td><td class="unk">Check</td><td><span class="who agency">We write captions</span></td></tr>
+        <tr><th scope="row">Tony: Stories for Change (ES)<span class="sub">YouTube · /community-services/connect</span></th><td class="unk">Auto-generated only</td><td>Spanish</td><td class="unk">Check</td><td><span class="who agency">We write captions</span></td></tr>
+        <tr><th scope="row">Council meetings<span class="sub">santafenm.portal.civicclerk.com · linked, not scanned</span></th><td class="unk">Unknown</td><td></td><td></td><td><span class="who city">Confirm: live captions at meetings?</span></td></tr>
+      </tbody>
+    </table>
+    <p class="small muted" style="margin-top:10px">Auto-generated captions don't count as accurate captions under WCAG 1.2.2. A person has to correct them.</p>
+  </div>
+</section>
+
+<!-- ============ REPORT ============ -->
+<section id="p-report" role="tabpanel" aria-labelledby="t-report" hidden>
+  <div class="head">
+    <div>
+      <h2>Progress report</h2>
+      <p>What the city can give its council, its lawyer or a resident who complains: what was checked, what was done, what was decided, and who decided it.</p>
+    </div>
+    <div class="row"><a class="btn q" href="#">Download PDF (tagged)</a><a class="btn" href="#">Publish accessibility statement</a></div>
+  </div>
+  <article class="paper">
+    <p class="kicker">City of Santa Fe · Website accessibility progress · November 20, 2026</p>
+    <h3 style="margin-top:8px;font-size:26px">Working toward WCAG 2.1 AA by April 26, 2027</h3>
+    <p>The city and Hyphalayer checked 112 web pages and 91 PDFs on santafenm.gov. Of 61 work items, 14 are fixed and signed off, 15 are in progress and 18 are waiting on a decision. 104 closed bid documents were archived under the pre-existing documents exception.</p>
+    <h3>What was checked</h3>
+    <ul class="dots">
+      <li>Automated WCAG 2.1 AA checks on 112 pages (17% of the site; the rest is scheduled for Dec 1)</li>
+      <li>Structure checks on 91 PDFs, and hand checks on the 6 still in use</li>
+      <li>Hand tests of 5 resident tasks with a keyboard and a screen reader</li>
+      <li>Captions on 3 videos</li>
+    </ul>
+    <h3>What automated checks can't tell you</h3>
+    <p>About a third of WCAG needs a person to judge it. This report is a record of progress, not a statement that the site conforms.</p>
+    <h3>Decisions made</h3>
+    <table>
+      <thead><tr><th scope="col">Date</th><th scope="col">Decision</th><th scope="col">By</th></tr></thead>
+      <tbody>
+        <tr><td>Nov 19</td><td>Archive 104 closed solicitation documents</td><td>M. Lopez, ADA Coordinator</td></tr>
+        <tr><td>Nov 19</td><td>Approve fixing 6 PDFs still in use</td><td>M. Lopez</td></tr>
+        <tr><td>Nov 18</td><td>Accessibility request sent to Paymentus</td><td>Hyphalayer</td></tr>
+      </tbody>
+    </table>
+    <div class="sign"><div>Reviewed by (city)</div><div>Prepared by (Hyphalayer)</div></div>
+  </article>
+</section>
+</main>
+
+<script>
+const tabs=[...document.querySelectorAll('[role=tab]')];
+function select(t){tabs.forEach(x=>{const on=x===t;x.setAttribute('aria-selected',on);x.tabIndex=on?0:-1;document.getElementById(x.getAttribute('aria-controls')).hidden=!on});t.focus();window.scrollTo(0,0)}
+tabs.forEach((t,i)=>{t.onclick=()=>select(t);t.onkeydown=e=>{if(e.key==='ArrowRight')select(tabs[(i+1)%tabs.length]);if(e.key==='ArrowLeft')select(tabs[(i-1+tabs.length)%tabs.length])}});
+document.querySelectorAll('[data-goto]').forEach(a=>a.onclick=e=>{e.preventDefault();select(document.getElementById(a.dataset.goto))});
+
+const ITEMS=[
+{title:'Library testimonials slider has 13 unlabeled radio buttons',who:'<span class="who agency">Hyphalayer fixing</span>',step:2,
+ facts:[['13','elements'],['1','page'],['~1 hr','effort'],['City content','owner']],
+ why:'A screen reader user hears "radio button, 3 of 13" with no idea what it picks. They can\'t tell the slider controls apart, and with 13 stops it is easy to get lost. <b>WCAG 1.3.1, 4.1.2.</b> We merged two scan findings (the checked button and the other 12) into this one item.',
+ fix:'<span class="del">&lt;input class="lib-radio" id="lib-3" name="lib-testimonials" type="radio"&gt;</span><span class="add">&lt;input class="lib-radio" id="lib-3" name="lib-testimonials" type="radio"</span><span class="add">       aria-label="Show testimonial 3 of 13"&gt;</span>',
+ fixNote:'Better: replace the radio-button slider with a list of testimonials, or with Previous and Next buttons. Ask us if you want that instead.',
+ where:[['community-services/library-services-division','#lib-1 … #lib-13']],
+ thread:[['sys','SYS','Found by scan','Nov 20, 03:40'],['city','ML','Approved. The library team is fine with either fix.','Nov 20, 09:12 · Maria, City'],['agency','JR','Taking it. Adding labels this week; we\'ll propose the list layout separately.','Nov 20, 10:03 · Jordan, Hyphalayer']]},
+{title:'Links in body text look like plain text unless you can see color',who:'<span class="who city">Waiting on city approval</span>',step:1,
+ facts:[['127','elements'],['18','pages'],['1 CSS rule','effort'],['Site theme','owner']],
+ why:'Links in paragraphs are told apart from the surrounding text only by color, and the contrast between them is under 3:1. People with low vision or color blindness don\'t see them. <b>WCAG 1.4.1.</b> The scan reported this as 5 findings, but all 5 come from one theme rule.',
+ fix:'<span class="del">main p a { text-decoration: none; }</span><span class="add">main p a, main li a { text-decoration: underline; text-underline-offset: 3px; }</span>',
+ fixNote:'This changes how the site looks, so it needs the city\'s OK. The fix is in the WordPress theme stylesheet and covers every page at once.',
+ where:[['finance-2/purchasing-1/solicitations (+5 filtered views)','62 links'],['public-utilities/customer-service…','email links'],['community-services/library-services-division','4 links'],['…and 14 more pages','']],
+ thread:[['sys','SYS','Found by scan, 5 findings merged into 1 fix','Nov 20, 03:40'],['agency','JR','Mockup of the underlined links attached. Can communications sign off?','Nov 20, 10:20 · Jordan, Hyphalayer']]},
+{title:'"Pay your utility bill" is announced as "New Window"',who:'<span class="who agency">Hyphalayer fixing</span>',step:2,
+ facts:[['1','element'],['Home page','page'],['5 min','effort'],['Site template','owner']],
+ why:'This is the main way into bill payment. A screen reader reads only "New Window", and someone using voice control can\'t say "click Pay bill" because the name doesn\'t include the words on screen. <b>WCAG 2.5.3, 2.4.4.</b> It\'s ranked high because it sits on a payment task, not because of its scan severity.',
+ fix:'<span class="del">&lt;a href="https://ipn2.paymentus.com/cp/SFUP" target="_blank" aria-label="New Window"&gt;</span><span class="add">&lt;a href="https://ipn2.paymentus.com/cp/SFUP" target="_blank"&gt;</span><span class="add">  Pay your utility bill &lt;span class="sr-only"&gt;(opens in a new window)&lt;/span&gt;</span>',
+ fixNote:'Paymentus itself has to be checked separately. The request is on the Services tab.',
+ where:[['santafenm.gov/','a[aria-label="New Window"]']],
+ thread:[['sys','SYS','Found by scan','Nov 20, 03:40']]},
+{title:'YouTube player problems inside the "Connect" embeds',who:'<span class="who vendor">Outside company, no action needed</span>',step:-1,
+ facts:[['9','elements'],['1','page'],['none','effort'],['YouTube','owner']],
+ why:'The scan looked inside the YouTube player and found problems in YouTube\'s own code (an unnamed button, ARIA misuse). The city can\'t change YouTube\'s player, so these <b>don\'t count against you</b> and aren\'t in your totals. What you do control is whether the videos have accurate captions. That is on the Services &amp; media tab.',
+ fix:'',fixNote:'Optional: give each embed a title, e.g. <code>&lt;iframe title="Video: Debora, Stories for Change (Spanish)"&gt;</code>',
+ where:[['community-services/connect','3 embeds']],
+ thread:[['sys','SYS','Marked as third-party automatically (iframe from youtube.com)','Nov 20, 03:40']]}
+];
+const STEPS=['Found','Agreed','Fixing','Fixed','Re-checked','Signed off'];
+function show(i){
+  const d=ITEMS[i];
+  document.querySelectorAll('.item').forEach(b=>b.setAttribute('aria-current',b.dataset.item==String(i)));
+  const steps=d.step<0?'<p class="small muted" style="margin:14px 0">Not tracked as work. Shown so nobody spends time on it.</p>':
+   '<ol class="steps" aria-label="Progress">'+STEPS.map((s,k)=>`<li class="${k<d.step?'past':k===d.step?'now':''}"${k===d.step?' aria-current="step"':''}>${s}</li>`).join('')+'</ol>';
+  document.getElementById('detail').innerHTML=`
+   <div class="row" style="justify-content:space-between"><span>${d.who}</span><span class="small muted">Scan of Nov 20</span></div>
+   <h3 style="margin-top:10px">${d.title}</h3>${steps}
+   <div class="facts">${d.facts.map(f=>`<div><b>${f[0]}</b><span>${f[1]}</span></div>`).join('')}</div>
+   <div class="sect"><h4>Who it affects and why</h4><p>${d.why}</p></div>
+   ${d.fix?`<div class="sect"><h4>The fix</h4><pre class="diff">${d.fix}</pre></div>`:''}
+   ${d.fixNote?`<p class="small muted" style="margin-top:8px">${d.fixNote}</p>`:''}
+   <div class="sect"><h4>Where</h4><ul class="where">${d.where.map(w=>`<li><a href="#">${w[0]}</a><code>${w[1]}</code></li>`).join('')}</ul></div>
+   <div class="sect"><h4>Conversation and record</h4><ul class="thread">${d.thread.map(t=>`<li><span class="avatar ${t[0]}" aria-hidden="true">${t[1]}</span><span>${t[2]}</span><span class="when">${t[3]}</span></li>`).join('')}</ul>
+   <div class="reply"><label class="sr-only" for="r" hidden>Reply</label><input id="r" aria-label="Write a reply" placeholder="Write a reply or @mention someone"><button class="btn s q">Send</button></div></div>
+   <div class="row" style="margin-top:16px">${d.step===1?'<button class="btn">Approve this fix</button><button class="btn q">Ask a question</button>':d.step===2?'<button class="btn q">Re-check now</button><button class="btn q">Assign to someone else</button>':d.step===3?'<button class="btn">Sign off</button><button class="btn q">Not fixed yet</button>':''}</div>`;
+}
+document.querySelectorAll('.item[data-item]').forEach(b=>b.onclick=()=>show(+b.dataset.item));
+show(0);
+</script>
+</body>
+</html>

@@ -43,6 +43,25 @@ before(async () => {
         );
         return;
       }
+      // A page with a frame from another origin (localhost vs 127.0.0.1) and two videos, one with captions.
+      if (path === "/watch.html") {
+        const port = (req.headers.host ?? "").split(":")[1];
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(
+          `<!doctype html><html lang="en"><head><title>Watch the council meeting</title></head><body><main>` +
+            `<h1>Watch</h1><img id="still" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="30">` +
+            `<iframe title="Widget" src="http://localhost:${port}/frame.html" width="300" height="100"></iframe>` +
+            `<video id="v1" src="/clip.mp4" width="160" height="90"></video>` +
+            `<video id="v2" width="160" height="90"><source src="/clip2.mp4"><track kind="captions" src="/clip2.vtt"></video>` +
+            `</main></body></html>`,
+        );
+        return;
+      }
+      if (path === "/frame.html") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(`<!doctype html><html lang="en"><head><title>Widget</title></head><body><button class="play"></button></body></html>`);
+        return;
+      }
       if (path === "/media/banner") {
         res.writeHead(200, { "content-type": "image/png" });
         res.end(Buffer.from("not really a png"));
@@ -166,4 +185,45 @@ test("links from loaded pages are scanned before sitemap URLs, key sitemap pages
   const allPaths = paths(all);
   assert.ok(allPaths.includes("/zzz.html"));
   assert.ok(allPaths.indexOf("/meetings.html") < allPaths.indexOf("/zzz.html"));
+});
+
+test("element boxes, a cross-site frame, media and a stored JPEG screenshot are recorded", async () => {
+  const stored = new Map<string, Uint8Array>();
+  const s = await crawl({
+    startUrl: `${baseUrl}/watch.html`,
+    maxPages: 1,
+    delayMs: 0,
+    onScreenshot: (name, bytes) => {
+      stored.set(name, bytes);
+      return `site1/${name}`;
+    },
+  });
+  const p = s.pages[0];
+  assert.ok(p.pageSize && p.pageSize.width > 0 && p.pageSize.height > 0);
+
+  const img = p.violations.find((v) => v.ruleId === "image-alt");
+  assert.ok(img?.box, "the image's position is measured");
+  assert.equal(img!.box!.width, 40);
+  assert.equal(img!.box!.height, 30);
+  assert.equal(img!.frameOrigin, undefined);
+
+  const framed = p.violations.find((v) => v.ruleId === "button-name");
+  assert.ok(framed, "axe looks inside the frame");
+  assert.equal(framed!.frameOrigin, `http://localhost:${new URL(baseUrl).port}`);
+  assert.equal(framed!.box, undefined, "elements inside frames are not boxed");
+  assert.equal(s.findings.find((f) => f.ruleId === "button-name")!.frameOrigin, framed!.frameOrigin);
+
+  assert.deepEqual(
+    p.media!.map((m) => [m.kind, m.captions, new URL(m.src).pathname]),
+    [
+      ["video", "none", "/clip.mp4"],
+      ["video", "present", "/clip2.mp4"],
+    ],
+  );
+
+  assert.equal(stored.size, 1);
+  assert.equal(p.screenshotKey, `site1/${p.screenshot}`);
+  assert.match(p.screenshot!, /\.jpg$/);
+  const bytes = stored.get(p.screenshot!)!;
+  assert.deepEqual([bytes[0], bytes[1]], [0xff, 0xd8], "a JPEG");
 });

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Building permit application</title>
+  <style>
+    .req { color: #c00; }
+    .error { color: #900; }
+    .panel { margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Building permit application</h1>
+    <p>Apply for a residential building permit online.</p>
+
+    <form id="permit" action="/permits/submit" method="post" aria-label="Permit application">
+      <p>Step 1 of 3: Applicant and project</p>
+
+      <div class="panel" id="step1">
+        <h2>Applicant</h2>
+        <!-- placeholder is the only label -->
+        <input type="text" name="applicant_name" placeholder="Full name">
+        <input type="text" name="applicant_email" placeholder="Email address">
+        <input type="text" name="phone" placeholder="Phone number">
+
+        <!-- red asterisk, no required attribute -->
+        <p>
+          <label for="addr">Mailing address <span class="req">*</span></label>
+          <input type="text" id="addr" name="mailing_address">
+        </p>
+        <p>
+          <label for="parcel">Parcel number *</label>
+          <input type="text" id="parcel" name="parcel" tabindex="3">
+        </p>
+
+        <!-- an error message that is not tied to its field -->
+        <div class="error">Please enter a valid phone number.</div>
+
+        <!-- radio group with no fieldset or legend -->
+        <p>Who is applying?</p>
+        <input type="radio" name="who" id="who-owner" value="owner"> <label for="who-owner">Owner</label>
+        <input type="radio" name="who" id="who-tenant" value="tenant"> <label for="who-tenant">Tenant</label>
+
+        <!-- checkbox group with no fieldset or legend -->
+        <p>Type of work</p>
+        <input type="checkbox" name="work" id="work-new" value="new"> <label for="work-new">New construction</label>
+        <input type="checkbox" name="work" id="work-add" value="addition"> <label for="work-add">Addition</label>
+        <input type="checkbox" name="work" id="work-rem" value="remodel"> <label for="work-rem">Remodel</label>
+
+        <p>
+          <label for="plans">Upload plans (PDF)</label>
+          <input type="file" id="plans" name="plans">
+        </p>
+
+        <!-- a well-built group: none of the checks should fire here -->
+        <fieldset>
+          <legend>Preferred contact method</legend>
+          <input type="radio" name="contact" id="c-mail" value="mail"> <label for="c-mail">Mail</label>
+          <input type="radio" name="contact" id="c-email" value="email"> <label for="c-email">Email</label>
+        </fieldset>
+        <p>
+          <label for="contact-email">Contact email (required)</label>
+          <input type="email" id="contact-email" name="contact_email" required autocomplete="email">
+        </p>
+      </div>
+
+      <div class="panel" id="step2" hidden>
+        <h2>Project details</h2>
+        <label for="scope">Describe the work</label>
+        <textarea id="scope" name="scope"></textarea>
+      </div>
+
+      <div class="g-recaptcha"><iframe src="/recaptcha/api2/anchor" title="reCAPTCHA" width="300" height="76"></iframe></div>
+
+      <button type="button">Previous</button>
+      <button type="button">Next</button>
+      <button type="submit">Submit application</button>
+    </form>
+  </main>
+</body>
+</html>

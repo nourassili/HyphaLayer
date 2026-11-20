@@ -1,0 +1,196 @@
+<div id="mycelia-ui-options" class="viz-carousel" aria-label="MyceliaCheck interface directions">
+  <section data-variant="Centered flow" aria-label="Centered flow interface direction">
+    <style>
+      #mycelia-ui-options { --mc-bg: light-dark(#f3f5f1, #1b211e); --mc-surface: light-dark(#fffefa, #262e29); --mc-soft: light-dark(#edf2ec, #303a34); --mc-ink: light-dark(#1b2926, #edf3ee); --mc-muted: light-dark(#586962, #b5c2b9); --mc-line: light-dark(#d4ddd6, #48544c); --mc-green: light-dark(#1c6652, #8bcbb1); --mc-green-dark: light-dark(#124c3e, #a4dac4); --mc-amber: light-dark(#8c500d, #f0bd6b); --mc-radius: 14px; color: var(--mc-ink); font: 15px/1.55 system-ui, sans-serif; }
+      #mycelia-ui-options * { box-sizing: border-box; }
+      #mycelia-ui-options [hidden] { display: none !important; }
+      #mycelia-ui-options .mc-window { background: var(--mc-bg); padding: 28px; border-radius: 18px; }
+      #mycelia-ui-options .mc-page { max-width: 1050px; margin: 0 auto; }
+      #mycelia-ui-options .mc-brand { display: flex; align-items: baseline; gap: 16px; margin-bottom: 24px; }
+      #mycelia-ui-options .mc-brand strong { font: 700 28px/1.2 Georgia, serif; letter-spacing: -.04em; }
+      #mycelia-ui-options .mc-brand span { color: var(--mc-muted); }
+      #mycelia-ui-options .mc-notice { padding: 14px 18px; border-radius: 10px; border: 1px solid var(--mc-line); border-left: 4px solid var(--mc-amber); background: var(--mc-surface); margin-bottom: 24px; }
+      #mycelia-ui-options .mc-tabs { display: flex; justify-content: center; gap: 10px; margin: 0 auto 0; }
+      #mycelia-ui-options .mc-tab { min-width: 180px; text-align: left; padding: 13px 20px; border: 1px solid transparent; border-bottom: 0; border-radius: 12px 12px 0 0; color: var(--mc-muted); }
+      #mycelia-ui-options .mc-tab strong, #mycelia-ui-options .mc-tab small { display: block; }
+      #mycelia-ui-options .mc-tab strong { color: var(--mc-ink); font: 700 17px/1.3 Georgia, serif; }
+      #mycelia-ui-options .mc-tab small { margin-top: 3px; font-size: 13px; }
+      #mycelia-ui-options .mc-tab.active { background: var(--mc-surface); border-color: var(--mc-line); color: var(--mc-green); }
+      #mycelia-ui-options .mc-panel { background: var(--mc-surface); border: 1px solid var(--mc-line); border-radius: 14px; padding: 34px; box-shadow: 0 12px 36px rgba(25, 45, 35, .07); }
+      #mycelia-ui-options h2, #mycelia-ui-options h3 { font-family: Georgia, serif; margin: 0; line-height: 1.25; }
+      #mycelia-ui-options h2 { font-size: 25px; }
+      #mycelia-ui-options h3 { font-size: 18px; }
+      #mycelia-ui-options p { margin: 8px 0 0; color: var(--mc-muted); }
+      #mycelia-ui-options .mc-intro { max-width: 670px; margin-bottom: 28px; }
+      #mycelia-ui-options .mc-form { max-width: 780px; margin: 0 auto; display: grid; gap: 24px; }
+      #mycelia-ui-options .mc-field label, #mycelia-ui-options .mc-limit legend { display: block; font-weight: 650; margin-bottom: 9px; }
+      #mycelia-ui-options .mc-field input { width: 100%; min-height: 48px; border: 1px solid var(--mc-line); border-radius: 9px; padding: 10px 13px; background: var(--mc-bg); color: var(--mc-ink); font: inherit; }
+      #mycelia-ui-options .mc-field small { display: block; margin-top: 8px; color: var(--mc-muted); }
+      #mycelia-ui-options .mc-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+      #mycelia-ui-options .mc-limit { min-width: 0; margin: 0; padding: 17px; border: 1px solid var(--mc-line); border-radius: 11px; background: var(--mc-bg); }
+      #mycelia-ui-options .mc-limit legend { padding: 0 5px; }
+      #mycelia-ui-options .mc-check { display: flex; align-items: center; gap: 9px; margin-top: 12px; color: var(--mc-muted); }
+      #mycelia-ui-options .mc-check i { width: 17px; height: 17px; display: inline-block; border: 1px solid var(--mc-line); border-radius: 4px; background: var(--mc-surface); }
+      #mycelia-ui-options .mc-primary { display: block; min-width: 190px; margin: 4px auto 0; padding: 13px 22px; border: 0; border-radius: 9px; background: var(--mc-green-dark); color: light-dark(#fff, #162820); font: 700 16px/1.3 system-ui, sans-serif; text-align: center; }
+      #mycelia-ui-options .mc-section { margin-top: 38px; padding-top: 28px; border-top: 1px solid var(--mc-line); }
+      #mycelia-ui-options .mc-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+      #mycelia-ui-options .mc-section-head span { color: var(--mc-muted); font-size: 13px; }
+      #mycelia-ui-options .mc-results { margin: 0 auto; max-width: 900px; padding: 22px; border: 1px solid var(--mc-line); border-radius: 11px; background: var(--mc-bg); }
+      #mycelia-ui-options .mc-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+      #mycelia-ui-options .mc-stat { padding: 14px; border-radius: 9px; background: var(--mc-surface); }
+      #mycelia-ui-options .mc-stat strong { display: block; font: 700 22px/1.2 Georgia, serif; }
+      #mycelia-ui-options .mc-stat span { display: block; margin-top: 4px; color: var(--mc-muted); font-size: 12px; }
+      #mycelia-ui-options .mc-warning { padding: 12px 14px; margin: 12px 0; border-left: 3px solid var(--mc-amber); border-radius: 7px; background: var(--mc-surface); }
+      #mycelia-ui-options .mc-result-row { display: grid; grid-template-columns: minmax(180px, 1fr) 100px minmax(190px, 1.2fr); gap: 16px; align-items: start; padding: 15px 0; border-top: 1px solid var(--mc-line); }
+      #mycelia-ui-options .mc-result-row > span { color: var(--mc-muted); }
+      #mycelia-ui-options .mc-review { display: grid; grid-template-columns: minmax(170px, .85fr) minmax(220px, 1.3fr) minmax(165px, .85fr); align-items: start; gap: 22px; padding: 20px; border: 1px solid var(--mc-line); border-radius: 11px; background: var(--mc-bg); }
+      #mycelia-ui-options .mc-file { font-weight: 700; overflow-wrap: anywhere; }
+      #mycelia-ui-options .mc-file small { display: block; margin-top: 6px; color: var(--mc-muted); font-weight: 400; }
+      #mycelia-ui-options .mc-hint { display: inline-block; padding: 3px 9px; border-radius: 99px; background: var(--mc-soft); color: var(--mc-green); font-size: 12px; font-weight: 650; }
+      #mycelia-ui-options .mc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+      #mycelia-ui-options .mc-action { padding: 7px 11px; border: 1px solid var(--mc-line); border-radius: 8px; background: var(--mc-surface); color: var(--mc-ink); font: 600 13px system-ui, sans-serif; }
+      #mycelia-ui-options .mc-action.selected { border-color: var(--mc-green); color: var(--mc-green); }
+      #mycelia-ui-options .mc-suggestion { color: var(--mc-muted); }
+      #mycelia-ui-options .mc-suggestion strong { display: block; margin-bottom: 6px; color: var(--mc-ink); }
+      #mycelia-ui-options .mc-approve { margin-top: 12px; padding: 8px 13px; border: 1px solid var(--mc-green); border-radius: 8px; color: var(--mc-green); background: transparent; font: 650 13px system-ui, sans-serif; }
+      @media (max-width: 720px) {
+        #mycelia-ui-options .mc-window { padding: 14px; }
+        #mycelia-ui-options .mc-brand { display: block; }
+        #mycelia-ui-options .mc-brand span { display: block; margin-top: 4px; }
+        #mycelia-ui-options .mc-tabs { gap: 3px; }
+        #mycelia-ui-options .mc-tab { min-width: 0; flex: 1; padding: 10px 7px; }
+        #mycelia-ui-options .mc-tab strong { font-size: 14px; }
+        #mycelia-ui-options .mc-tab small { font-size: 11px; }
+        #mycelia-ui-options .mc-panel { padding: 22px 16px; }
+        #mycelia-ui-options .mc-limits { grid-template-columns: 1fr; }
+        #mycelia-ui-options .mc-review { grid-template-columns: 1fr; gap: 16px; }
+        #mycelia-ui-options .mc-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        #mycelia-ui-options .mc-result-row { grid-template-columns: 1fr; gap: 6px; }
+        #mycelia-ui-options .mc-section-head { display: block; }
+      }
+    </style>
+    <div class="mc-window">
+      <div class="mc-page">
+        <header class="mc-brand"><strong>MyceliaCheck</strong><span>Accessibility scanner for public websites and their PDFs</span></header>
+        <div class="mc-notice">Draft report · Automated and model findings are suggestions; a person makes each decision.</div>
+        <nav class="mc-tabs" aria-label="Workflow steps">
+          <div class="mc-tab active"><strong>1 · Crawl</strong><small>10 pages · 1 PDF</small></div>
+          <div class="mc-tab"><strong>2 · Results</strong><small>10 pages · 1 PDF</small></div>
+          <div class="mc-tab"><strong>3 · Store PDFs</strong><small>9 stored</small></div>
+          <div class="mc-tab"><strong>4 · Analyze</strong><small>4 undecided</small></div>
+        </nav>
+        <main class="mc-panel">
+          <h2>Crawl a website</h2>
+          <p class="mc-intro">Check public pages for accessibility issues and find PDF links. The crawl keeps results as it goes; PDFs are saved in the next step.</p>
+          <form class="mc-form">
+            <div class="mc-field"><label>Website address</label><input value="https://www.example.gov" readonly></div>
+            <div class="mc-field"><label>Town population <span style="font-weight:400;color:var(--mc-muted)">(optional)</span></label><input value="25,000" readonly><small>Sets the compliance date used for archive hints.</small></div>
+            <div class="mc-limits">
+              <fieldset class="mc-limit"><legend>Pages to check</legend><div class="mc-field"><input value="10" readonly></div><div class="mc-check"><i></i>No limit</div></fieldset>
+              <fieldset class="mc-limit"><legend>PDFs to read</legend><div class="mc-field"><input value="10" readonly></div><div class="mc-check"><i></i>No limit</div></fieldset>
+              <fieldset class="mc-limit"><legend>Time limit</legend><div class="mc-field"><input value="10 minutes" readonly></div><small>Always applies; keeps what it found.</small></fieldset>
+            </div>
+            <button class="mc-primary" type="button">Start crawl</button>
+          </form>
+          <section class="mc-section" aria-label="Crawl results tab preview">
+            <div class="mc-section-head"><h3>Results · dedicated tab preview</h3><span>Summary, coverage warning, and found PDFs stay together</span></div>
+            <div class="mc-results">
+              <h3>Results for www.donaana.gov</h3>
+              <p>Saved report · archive hints use April 26, 2027.</p>
+              <div class="mc-warning">100 pages were found but not checked because of the page limit.</div>
+              <div class="mc-stats">
+                <div class="mc-stat"><strong>10</strong><span>pages checked</span></div>
+                <div class="mc-stat"><strong>7</strong><span>findings · 1 critical, 6 serious</span></div>
+                <div class="mc-stat"><strong>1</strong><span>PDF found · 1 read</span></div>
+                <div class="mc-stat"><strong>Revize</strong><span>platform detected</span></div>
+              </div>
+              <div class="mc-result-row"><div class="mc-file">PAAB_Print_Application_051425.pdf<small>PDF found on the site</small></div><span class="mc-hint">Likely fix</span><span>Likely still needed and untagged — remediate or replace with a web page.</span></div>
+              <button class="mc-approve" type="button">Store these 1 PDF</button>
+            </div>
+          </section>
+          <section class="mc-section" aria-label="Analysis table style preview">
+            <div class="mc-section-head"><h3>PDF review · layout preview</h3><span>Decision controls kept together with each file</span></div>
+            <div class="mc-review">
+              <div class="mc-file">Annual permit form.pdf<small>example.gov · 1.8 MB</small></div>
+              <div><span class="mc-hint">Likely fix</span><div class="mc-actions"><button class="mc-action selected" type="button">Fix</button><button class="mc-action" type="button">Archive</button><button class="mc-action" type="button">Keep</button><button class="mc-action" type="button">Replace</button></div></div>
+              <div class="mc-suggestion"><strong>Model suggestion: Fix</strong>Form is linked from the permit page and appears to be in use.<br><button class="mc-approve" type="button">Approve suggestion</button></div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </section>
+  <section data-variant="Review cards" aria-label="Review cards interface direction" hidden>
+    <style>
+      #mycelia-ui-options .mc-window.alt { background: var(--mc-bg); }
+      #mycelia-ui-options .mc-window.alt .mc-panel { padding: 32px; }
+      #mycelia-ui-options .mc-window.alt .mc-form { max-width: 840px; gap: 22px; }
+      #mycelia-ui-options .mc-window.alt .mc-limits { gap: 14px; }
+      #mycelia-ui-options .mc-window.alt .mc-primary { margin-top: 0; }
+      #mycelia-ui-options .mc-window.alt .mc-review { grid-template-columns: 1fr; gap: 12px; padding: 22px; }
+      #mycelia-ui-options .mc-window.alt .mc-review-top { display: flex; justify-content: space-between; align-items: start; gap: 18px; }
+      #mycelia-ui-options .mc-window.alt .mc-review-meta { color: var(--mc-muted); font-size: 13px; }
+      #mycelia-ui-options .mc-window.alt .mc-review-bottom { display: grid; grid-template-columns: 1.2fr .8fr; align-items: start; gap: 22px; padding-top: 16px; border-top: 1px solid var(--mc-line); }
+      #mycelia-ui-options .mc-window.alt .mc-actions { margin-top: 0; }
+      #mycelia-ui-options .mc-window.alt .mc-section-head { margin-bottom: 16px; }
+      @media (max-width: 720px) {
+        #mycelia-ui-options .mc-window.alt .mc-panel { padding: 22px 16px; }
+        #mycelia-ui-options .mc-window.alt .mc-limits { grid-template-columns: 1fr; }
+        #mycelia-ui-options .mc-window.alt .mc-review-bottom { grid-template-columns: 1fr; }
+        #mycelia-ui-options .mc-window.alt .mc-review-top { display: block; }
+      }
+    </style>
+    <div class="mc-window alt">
+      <div class="mc-page">
+        <header class="mc-brand"><strong>MyceliaCheck</strong><span>Accessibility scanner for public websites and their PDFs</span></header>
+        <div class="mc-notice">Draft report · Automated and model findings are suggestions; a person makes each decision.</div>
+        <nav class="mc-tabs" aria-label="Workflow steps">
+          <div class="mc-tab active"><strong>1 · Crawl</strong><small>10 pages · 1 PDF</small></div>
+          <div class="mc-tab"><strong>2 · Results</strong><small>10 pages · 1 PDF</small></div>
+          <div class="mc-tab"><strong>3 · Store PDFs</strong><small>9 stored</small></div>
+          <div class="mc-tab"><strong>4 · Analyze</strong><small>4 undecided</small></div>
+        </nav>
+        <main class="mc-panel">
+          <h2>Crawl a website</h2>
+          <p class="mc-intro">A little more room around each setting, with the main action centered beneath the complete form.</p>
+          <form class="mc-form">
+            <div class="mc-field"><label>Website address</label><input value="https://www.example.gov" readonly></div>
+            <div class="mc-field"><label>Town population <span style="font-weight:400;color:var(--mc-muted)">(optional)</span></label><input value="25,000" readonly><small>Sets the compliance date used for archive hints.</small></div>
+            <div class="mc-limits">
+              <fieldset class="mc-limit"><legend>Pages to check</legend><div class="mc-field"><input value="10" readonly></div><div class="mc-check"><i></i>No limit</div></fieldset>
+              <fieldset class="mc-limit"><legend>PDFs to read</legend><div class="mc-field"><input value="10" readonly></div><div class="mc-check"><i></i>No limit</div></fieldset>
+              <fieldset class="mc-limit"><legend>Time limit</legend><div class="mc-field"><input value="10 minutes" readonly></div><small>Always applies; keeps what it found.</small></fieldset>
+            </div>
+            <button class="mc-primary" type="button">Start crawl</button>
+          </form>
+          <section class="mc-section" aria-label="Crawl results tab preview">
+            <div class="mc-section-head"><h3>Results · dedicated tab preview</h3><span>Full scan output is available after crawl completes</span></div>
+            <div class="mc-results">
+              <h3>Results for www.donaana.gov</h3>
+              <p>Saved report · archive hints use April 26, 2027.</p>
+              <div class="mc-warning">100 pages were found but not checked because of the page limit.</div>
+              <div class="mc-stats">
+                <div class="mc-stat"><strong>10</strong><span>pages checked</span></div>
+                <div class="mc-stat"><strong>7</strong><span>findings · 1 critical, 6 serious</span></div>
+                <div class="mc-stat"><strong>1</strong><span>PDF found · 1 read</span></div>
+                <div class="mc-stat"><strong>Revize</strong><span>platform detected</span></div>
+              </div>
+              <div class="mc-result-row"><div class="mc-file">PAAB_Print_Application_051425.pdf<small>PDF found on the site</small></div><span class="mc-hint">Likely fix</span><span>Likely still needed and untagged — remediate or replace with a web page.</span></div>
+              <button class="mc-approve" type="button">Store these 1 PDF</button>
+            </div>
+          </section>
+          <section class="mc-section" aria-label="Analysis card style preview">
+            <div class="mc-section-head"><h3>PDF review · layout preview</h3><span>Each document gets its own review space</span></div>
+            <div class="mc-review">
+              <div class="mc-review-top"><div class="mc-file">Annual permit form.pdf<div class="mc-review-meta">example.gov · 1.8 MB · Linked from Permits</div></div><span class="mc-hint">Likely fix</span></div>
+              <div class="mc-review-bottom">
+                <div><div class="mc-review-meta" style="margin-bottom:9px">Your decision</div><div class="mc-actions"><button class="mc-action selected" type="button">Fix</button><button class="mc-action" type="button">Archive</button><button class="mc-action" type="button">Keep</button><button class="mc-action" type="button">Replace</button></div></div>
+                <div class="mc-suggestion"><strong>Model suggestion: Fix</strong>Form is linked from the permit page and appears to be in use.<br><button class="mc-approve" type="button">Approve suggestion</button></div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+  </section>
+</div>

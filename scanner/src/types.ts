@@ -1,3 +1,5 @@
+import type { ElementBox } from "./contract.ts";
+
 export type Impact = "critical" | "serious" | "moderate" | "minor";
 
 /** The page region an element sits in. Header, nav and footer usually come from the site template. */
@@ -14,6 +16,21 @@ export interface Violation {
   html: string;
   /** Null when the element is outside any landmark or its selector could not be resolved. */
   landmark: Landmark | null;
+  /** Where the element sits on the full page, in CSS pixels. Absent when it could not be measured. */
+  box?: ElementBox;
+  /** Origin of the iframe the element is inside, e.g. "https://www.youtube.com". Absent for the page itself. */
+  frameOrigin?: string;
+}
+
+/** A video or audio player on a page. Captions on hosted players can only be checked by hand. */
+export interface MediaEmbed {
+  kind: "iframe" | "video" | "audio";
+  src: string;
+  /** "YouTube", "Vimeo", ... for hosted players; "Video" or "Audio" for the page's own files. */
+  provider: string;
+  title: string | null;
+  /** "present" or "none" for <video>/<audio> with or without a captions track; "unknown" for hosted players. */
+  captions: "present" | "none" | "unknown";
 }
 
 export interface ImageEvidence {
@@ -41,8 +58,18 @@ export interface PageResult {
   images?: ImageEvidence[];
   links?: NamedControl[];
   buttons?: NamedControl[];
-  /** File name of the full-page screenshot, inside evidenceDir. */
+  /** File name of the full-page screenshot, inside evidenceDir or handed to onScreenshot. */
   screenshot?: string;
+  /** Storage key the screenshot was saved under, when the caller stored it (see crawl's onScreenshot). */
+  screenshotKey?: string;
+  /** Full size of the page in CSS pixels, the frame element boxes are measured in. */
+  pageSize?: { width: number; height: number };
+  /** Video and audio players found on the page. */
+  media?: MediaEmbed[];
+  /** Forms found on the page, with what the scan could see about each field. */
+  forms?: FormSummary[];
+  /** Hosts of off-site links, kept on the saved site so "used for" can be worked out later. */
+  linkHosts?: string[];
 }
 
 export interface SkippedPage {
@@ -55,6 +82,8 @@ export interface Example {
   page: string;
   target: string;
   html: string;
+  box?: ElementBox;
+  frameOrigin?: string;
 }
 
 export interface Finding {
@@ -75,6 +104,8 @@ export interface Finding {
   /** The first few occurrences (capped), starting with the one shown as target/html. */
   examples: Example[];
   scope: "sitewide" | "page";
+  /** Set when the first instance sits inside an iframe. */
+  frameOrigin?: string;
 }
 
 /** What the PDF structure tree says. Counts only; a person still checks reading order. */
@@ -144,6 +175,8 @@ export interface PdfResult {
   textSample?: string;
   /** Headings, tables, and figures read from the structure tree. */
   structure?: PdfStructure;
+  /** Fillable fields, when the file has a form. */
+  form?: FormSummary;
   /** ISO date from the PDF's modification date or the Last-Modified header. */
   modified?: string | null;
   /** True when the file is over 3 years old. Superseded by `use`, kept so older saved scans still read. */
@@ -196,4 +229,61 @@ export interface ScanReview {
   notes: ReviewNote[];
   /** Pages and PDFs left out of the request because of the cap. */
   omitted: number;
+}
+
+/* ---------- Forms: PDF fields and web forms share one shape so the report can show both ---------- */
+
+export type FormFieldKind = "text" | "checkbox" | "radio" | "dropdown" | "list" | "button" | "signature" | "file" | "other";
+
+export interface FormFieldInfo {
+  /** Field name (PDF) or the control's name or id (web). */
+  name: string;
+  kind: FormFieldKind;
+  /** What a screen reader would announce: the PDF tooltip, or the web accessible name. Null when there is none. */
+  label: string | null;
+  /** Web only: where the name came from. "placeholder" and "none" are the weak cases. */
+  labelSource?: "label" | "aria-label" | "aria-labelledby" | "title" | "placeholder" | "none";
+  required: boolean;
+  /** PDF: 1-based page the field sits on. */
+  page?: number;
+  /** Web: selector that finds the control again. */
+  selector?: string;
+  /** Radio buttons and checkboxes that share a name are one group; this is that name. */
+  group?: string;
+  /** PDF radio groups: how many choices the group has. */
+  options?: number;
+}
+
+/** One kind of problem on one form. Codes are short and stable so they can be counted. */
+export interface FormIssue {
+  code: string;
+  /** One plain sentence. */
+  text: string;
+  /** WCAG success criteria it relates to, e.g. "3.3.2". */
+  wcag: string[];
+  /** Fields affected. */
+  count: number;
+  /** A few field names so the fixer can find them. Capped. */
+  fields: string[];
+}
+
+export interface FormSummary {
+  kind: "pdf" | "web";
+  /** Web: the page the form is on. */
+  page?: string;
+  /** Web: selector for the <form> or the embedding iframe. */
+  selector?: string;
+  /** Web: a human name for the form: its aria-label, nearest heading or legend, else the page title. */
+  name?: string | null;
+  /** Web: where the form submits to, as written. */
+  action?: string | null;
+  /** Web: set when the form is an embed from another site (Typeform, JotForm, Google Forms, a payment page...). */
+  thirdPartyHost?: string | null;
+  fieldCount: number;
+  /** The first fields only (capped), in reading order. */
+  fields: FormFieldInfo[];
+  fieldsTruncated?: boolean;
+  /** Web: more than one step or page of questions. */
+  multiStep?: boolean;
+  issues: FormIssue[];
 }

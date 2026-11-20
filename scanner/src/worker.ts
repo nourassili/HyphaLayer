@@ -1,8 +1,7 @@
 import { readFile } from "node:fs/promises";
-import { listRecords, pdfKey, queueKey, readRecord, writeRecord } from "./documents.ts";
+import { listRecords, pdfKey, queueKey, readRecord, withHistory, writeRecord } from "./documents.ts";
 import type { DocumentRecord } from "./documents.ts";
 import { analyzeFetched } from "./pdf.ts";
-import { loadEnvFile } from "./review.ts";
 import { storageFromEnv } from "./storage.ts";
 import { pdfAction, pdfNextStep } from "./pdfActions.ts";
 import { loadEnvFile, reviewKey, suggestFromDocument, suggestInputFrom } from "./review.ts";
@@ -57,6 +56,7 @@ export async function processOne(
         hasText: result.hasText ?? false,
         textSample: result.textSample ?? "",
         structure: result.structure!,
+        ...(result.form ? { form: result.form } : {}),
         modified: result.modified ?? null,
         archiveCandidate: result.archiveCandidate ?? false,
       };
@@ -93,6 +93,7 @@ export async function processOne(
       const suggestion = await suggest(next);
       if (suggestion) {
         next = { ...next, suggestion: { ...suggestion, suggestedAt: now().toISOString() }, suggestionError: undefined };
+        next = withHistory(next, { at: now().toISOString(), by: "model", kind: "suggested", text: "Suggested: " + suggestion.decision + ". " + suggestion.text });
       }
     } catch (err) {
       next = { ...next, suggestionError: err instanceof Error ? err.message.split("\n")[0] : String(err) };

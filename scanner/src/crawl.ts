@@ -30,6 +30,12 @@ export interface CrawlOptions {
   maxPdfs?: number;
   /** When set, write one full-page screenshot per scanned page into this directory. */
   evidenceDir?: string;
+  /**
+   * When set, take one full-page JPEG screenshot per scanned page and hand it over, e.g. to put it in
+   * storage. Return the storage key, and it is recorded on the page as `screenshotKey`.
+   * See screenshotSaver in shots.ts.
+   */
+  onScreenshot?: (name: string, bytes: Uint8Array) => Promise<string | void> | string | void;
   /** Stop the whole crawl after this long and return what was found so far. Unset means no limit. */
   timeLimitMs?: number;
   /** Stop early and return what was found so far, e.g. when a person presses Stop. */
@@ -53,7 +59,7 @@ export function screenshotName(index: number, url: string): string {
   } catch {
     slug = "page";
   }
-  return `${String(index + 1).padStart(3, "0")}-${slug}.png`;
+  return `${String(index + 1).padStart(3, "0")}-${slug}.jpg`;
 }
 
 /** Normalize a link: drop the hash, return null for anything off-origin or non-http. */
@@ -179,7 +185,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
   const start = new URL(opts.startUrl);
-  const origin = start.origin;
+  let origin = start.origin;
   const timeout = opts.timeoutMs ?? 30_000;
   const complianceDate = opts.complianceDate ?? DEFAULT_COMPLIANCE_DATE;
   const maxVerify = opts.maxVerify ?? 100;
@@ -320,6 +326,15 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
           continue;
         }
 
+        // A start address that redirects (www to the bare domain, or the reverse) moves the site's origin with it.
+        // Without this every link on the page looks like it leaves the site, and the crawl ends after one page.
+        if (pages.length === 0) {
+          const landed = new URL(page.url());
+          if (landed.origin !== origin && registrableDomain(landed.hostname) === registrableDomain(new URL(origin).hostname)) {
+            origin = landed.origin;
+          }
+        }
+
         const hrefs = await page.$$eval("a[href]", (as) =>
           as.map((a) => (a as HTMLAnchorElement).getAttribute("href") ?? ""),
         );
@@ -351,7 +366,11 @@ export async function crawl(opts: CrawlOptions): Promise<ScanSummary> {
           }
         }
 
-        const shot = opts.evidenceDir ? join(opts.evidenceDir, screenshotName(pages.length, page.url())) : undefined;
+        const name = screenshotName(pages.length, page.url());
+        const shot =
+          opts.evidenceDir || opts.onScreenshot
+            ? { name, path: opts.evidenceDir ? join(opts.evidenceDir, name) : undefined, save: opts.onScreenshot }
+            : undefined;
         pages.push(await scanPage(page, page.url(), pagePdfs, shot));
         opts.onProgress?.({ pages: pages.length, pdfsFound: pdfs.size });
       } catch (err) {
