@@ -171,6 +171,24 @@ flowchart LR
 
 The AI step only sees text: a trimmed accessibility tree, image and link names, and PDF text samples. It does not see screenshots. Its notes are shown separately from the axe findings.
 
+## The web app
+
+`npm run serve` starts the web app (set `WRITE_CODE` in `scanner/.env`; `npm run worker` analyzes saved PDFs in a second terminal). It has three views, built around the loop in the diagram above:
+
+| View | What it is for |
+| --- | --- |
+| **Dashboard** | One headline (files left before the deadline), a thread of five stages (to decide, to fix, in progress, to verify, done), a short "what needs you next" list, recent activity, and the evidence trail download. |
+| **Review queue** | Every PDF from the site you scanned last, with the buttons for its stage: decide (fix, archive, keep, replace, or approve a model suggestion), give it to the agency or the vendor, mark it fixed, re-scan, confirm. Each file opens in a drawer with its scan results and history. |
+| **Scan a website** | Crawl a site, then save the PDFs it found in one step. |
+
+A file's stage comes from its decision and its work state, so it cannot drift: *undecided* is to decide; *archive* and *keep* are done; *fix* and *replace* go to fix, then in progress (once someone owns it), then to verify (marked fixed), then done (a person confirmed it after a re-scan). A re-scan downloads the live file again and reports what changed. It never declares a file fixed: if the file still looks as broken as before, the work goes back to in progress, otherwise a person confirms.
+
+The queue only holds the site scanned last. Scan another site and the review starts fresh; files from earlier scans stay in storage but are not shown, because the app has no sign-in to tell people apart.
+
+Every decision, assignment, re-scan and confirmation is saved with its date on the file's record. `GET /api/documents/evidence.csv` exports the whole trail, oldest first.
+
+The page is plain files in `scanner/src/web/` (no build step). Its two fonts, Public Sans and Source Serif 4, come from npm packages and are served by the app itself, so the page makes no third-party requests.
+
 ## Development
 
 ```bash
@@ -184,6 +202,7 @@ npm run typecheck # type-check
 ```
 scanner/
   src/      crawl, robots, scan, group, pdf, triage, platform, compare, review, report, cli
+  src/web/  the web app: index.html, app.css, app.js
   test/     unit and fixture tests
   fixtures/ sample site for tests
 ```
