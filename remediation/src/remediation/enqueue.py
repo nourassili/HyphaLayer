@@ -40,6 +40,7 @@ class Job:
     status: str
     attempt: int
     lease_until: datetime | None
+    leased_by: str | None = None
 
 
 def create_client(conn: psycopg.Connection, *, name: str) -> Client:
@@ -168,7 +169,8 @@ def _insert_job(
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (client_id, document_id, pipeline_version) DO NOTHING
             RETURNING
-                id, client_id, document_id, pipeline_version, status, attempt, lease_until
+                id, client_id, document_id, pipeline_version, status, attempt,
+                lease_until, leased_by
             """,
             (new_id, client_id, document_id, pipeline_version),
         )
@@ -177,7 +179,8 @@ def _insert_job(
             cur.execute(
                 """
                 SELECT
-                    id, client_id, document_id, pipeline_version, status, attempt, lease_until
+                    id, client_id, document_id, pipeline_version, status, attempt,
+                    lease_until, leased_by
                 FROM jobs
                 WHERE client_id = %s AND document_id = %s AND pipeline_version = %s
                 """,
@@ -186,6 +189,10 @@ def _insert_job(
             row = cur.fetchone()
     if row is None:
         raise RuntimeError("job row missing after insert")
+    return job_from_row(row)
+
+
+def job_from_row(row: dict) -> Job:
     return Job(
         id=row["id"],
         client_id=row["client_id"],
@@ -194,4 +201,5 @@ def _insert_job(
         status=row["status"],
         attempt=row["attempt"],
         lease_until=row["lease_until"],
+        leased_by=row["leased_by"],
     )
