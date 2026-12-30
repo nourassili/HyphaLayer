@@ -35,10 +35,41 @@ def test_two_connections_claim_one_job(conn: psycopg.Connection, database_url: s
     assert winners[0].attempt == 0
 
 
-def test_two_jobs_go_to_different_workers(conn: psycopg.Connection, database_url: str, blobs: BlobStore) -> None:
+def test_two_jobs_from_one_client_stay_fifo(conn: psycopg.Connection, blobs: BlobStore) -> None:
     client = create_client(conn, name="Ada County")
-    enqueue(conn, blobs, client_id=client.id, pdf_bytes=b"%PDF-1.4 one", pipeline_version="v1")
-    enqueue(conn, blobs, client_id=client.id, pdf_bytes=b"%PDF-1.4 two", pipeline_version="v1")
+    first = enqueue(conn, blobs, client_id=client.id, pdf_bytes=b"%PDF-1.4 one", pipeline_version="v1")
+    second = enqueue(conn, blobs, client_id=client.id, pdf_bytes=b"%PDF-1.4 two", pipeline_version="v1")
+
+    claimed_first = claim(conn, worker_id="a", limit=1)
+    claimed_second = claim(conn, worker_id="b", limit=1)
+    assert [job.id for job in claimed_first] == [first.id]
+    assert [job.id for job in claimed_second] == [second.id]
+
+
+def test_claim_rotates_across_clients(conn: psycopg.Connection, blobs: BlobStore) -> None:
+    client_a = create_client(conn, name="Client A")
+    client_b = create_client(conn, name="Client B")
+    a_jobs = [
+        enqueue(conn, blobs, client_id=client_a.id, pdf_bytes=b"%PDF-1.4 a1", pipeline_version="v1"),
+        enqueue(conn, blobs, client_id=client_a.id, pdf_bytes=b"%PDF-1.4 a2", pipeline_version="v1"),
+        enqueue(conn, blobs, client_id=client_a.id, pdf_bytes=b"%PDF-1.4 a3", pipeline_version="v1"),
+    ]
+    b_job = enqueue(conn, blobs, client_id=client_b.id, pdf_bytes=b"%PDF-1.4 b1", pipeline_version="v1")
+
+    claimed = [claim(conn, worker_id="lane", limit=1)[0] for _ in range(4)]
+    assert [job.id for job in claimed] == [a_jobs[0].id, b_job.id, a_jobs[1].id, a_jobs[2].id]
+    assert [job.client_id for job in claimed] == [client_a.id, client_b.id, client_a.id, client_a.id]
+
+
+def test_two_workers_claim_different_clients(
+    conn: psycopg.Connection, database_url: str, blobs: BlobStore
+) -> None:
+    client_a = create_client(conn, name="Client A")
+    client_b = create_client(conn, name="Client B")
+    enqueue(conn, blobs, client_id=client_a.id, pdf_bytes=b"%PDF-1.4 dump-1", pipeline_version="v1")
+    enqueue(conn, blobs, client_id=client_a.id, pdf_bytes=b"%PDF-1.4 dump-2", pipeline_version="v1")
+    enqueue(conn, blobs, client_id=client_a.id, pdf_bytes=b"%PDF-1.4 dump-3", pipeline_version="v1")
+    enqueue(conn, blobs, client_id=client_b.id, pdf_bytes=b"%PDF-1.4 other", pipeline_version="v1")
 
     def take(worker: str) -> list[Job]:
         with psycopg.connect(database_url) as other:
@@ -47,9 +78,9 @@ def test_two_jobs_go_to_different_workers(conn: psycopg.Connection, database_url
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = [future.result() for future in (pool.submit(take, "a"), pool.submit(take, "b"))]
 
-    ids = [job.id for batch in results for job in batch]
-    assert len(ids) == 2
-    assert len(set(ids)) == 2
+    claimed = [job for batch in results for job in batch]
+    assert len(claimed) == 2
+    assert {job.client_id for job in claimed} == {client_a.id, client_b.id}
 
 
 def test_future_next_run_at_is_not_claimed(conn: psycopg.Connection, blobs: BlobStore) -> None:
