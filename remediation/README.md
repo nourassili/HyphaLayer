@@ -1,10 +1,42 @@
 # Remediation
 
-Postgres schema and idempotent enqueue for PDF remediation jobs. Submitting the same bytes again for the same client and pipeline version returns the existing job and does not write a second copy of the file.
+Postgres schema, idempotent enqueue, and a worker that remediates PDFs marked `fix`. Submitting the same bytes again for the same client and pipeline version returns the existing job and does not write a second copy of the file.
+
+The worker audits the PDF, applies metadata and tagging, re-audits the output, and marks the job `succeeded` only when the final audit passes the acceptance rubric. Otherwise it leaves the job in `needs_review`. When `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, it also renders pages and asks a vision model for alt text and link descriptions. Page images are sent to the configured provider. Original PDFs are kept. OCR and publishing are out of this slice.
+
+With no model key, the worker keeps the previous no-model metadata and tagging path.
+
+## Environment
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Postgres 16. Required. |
+| `BLOB_ROOT` | Folder for source PDFs and output artifacts. Default: `./blobs` next to this package. |
+| `WORKER_ID` | Name this worker uses when it claims a job. Default: `worker-1`. |
+| `ANTHROPIC_API_KEY` | Optional. Used first for vision alt text and link descriptions. |
+| `ANTHROPIC_BASE_URL` | Optional Anthropic messages URL, including Azure. |
+| `ANTHROPIC_MODEL` | Optional. Default: `claude-sonnet-5-5`. |
+| `OPENAI_API_KEY` | Optional. Used when no Anthropic key is set. |
+| `OPENAI_MODEL` | Optional. Default: `gpt-4o-mini`. |
+
+The worker reads `.env` in the current directory and leaves variables that are already set. MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
+
+## Run
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/remediation
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+python -m remediation.worker
+```
+
+`--once` claims whatever is due and exits.
 
 ## Tests
 
-Tests need Postgres 16. They create and drop a database per test, so the role in `DATABASE_URL` must be allowed to create databases. The database named in the URL only has to exist.
+Tests need Postgres 16. They create and drop a database per test, so the role in `DATABASE_URL` must be allowed to create databases. The database named in the URL only has to exist. Tests clear model keys so they do not call a live API.
 
 ```bash
 docker run --rm --name remediation-pg \
@@ -16,11 +48,9 @@ docker run --rm --name remediation-pg \
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/remediation
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -e ".[dev]"
 pytest
 ```
 
 Any reachable Postgres 16 works with the same `DATABASE_URL`. The container above is the setup these tests expect.
+
+PDF scripts in `pdf_tools/` are copied from the ada-pdf-compliance plugin by Anita Srinivasan and remain under the MIT License in `pdf_tools/LICENSE`.

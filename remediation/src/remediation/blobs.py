@@ -68,7 +68,7 @@ def document_key(sha256: str) -> str:
 
 
 def artifact_key(job_id: UUID, seq: int) -> str:
-    """Output object for one future step. Nothing in this package writes it yet."""
+    """Output object for one pipeline step."""
     if seq < 0:
         raise ValueError("artifact seq must be zero or greater")
     return f"artifacts/{job_id}/{seq}.pdf"

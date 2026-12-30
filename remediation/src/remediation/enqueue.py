@@ -40,6 +40,7 @@ class Job:
     status: str
     attempt: int
     lease_until: datetime | None
+    leased_by: str | None = None
 
 
 def create_client(conn: psycopg.Connection, *, name: str) -> Client:
@@ -54,6 +55,22 @@ def create_client(conn: psycopg.Connection, *, name: str) -> Client:
             (client.id, client.name),
         )
     return client
+
+
+def get_or_create_client(conn: psycopg.Connection, *, name: str) -> Client:
+    """Return the named client, creating it when this is the first enqueue."""
+    cleaned = name.strip()
+    if not cleaned:
+        raise ValueError("client name is required")
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT id, name FROM clients WHERE name = %s ORDER BY created_at, id LIMIT 1",
+            (cleaned,),
+        )
+        row = cur.fetchone()
+    if row:
+        return Client(id=row["id"], name=row["name"])
+    return create_client(conn, name=cleaned)
 
 
 def enqueue(
@@ -168,7 +185,8 @@ def _insert_job(
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (client_id, document_id, pipeline_version) DO NOTHING
             RETURNING
-                id, client_id, document_id, pipeline_version, status, attempt, lease_until
+                id, client_id, document_id, pipeline_version, status, attempt,
+                lease_until, leased_by
             """,
             (new_id, client_id, document_id, pipeline_version),
         )
@@ -177,7 +195,8 @@ def _insert_job(
             cur.execute(
                 """
                 SELECT
-                    id, client_id, document_id, pipeline_version, status, attempt, lease_until
+                    id, client_id, document_id, pipeline_version, status, attempt,
+                    lease_until, leased_by
                 FROM jobs
                 WHERE client_id = %s AND document_id = %s AND pipeline_version = %s
                 """,
@@ -186,6 +205,10 @@ def _insert_job(
             row = cur.fetchone()
     if row is None:
         raise RuntimeError("job row missing after insert")
+    return job_from_row(row)
+
+
+def job_from_row(row: dict) -> Job:
     return Job(
         id=row["id"],
         client_id=row["client_id"],
@@ -194,4 +217,5 @@ def _insert_job(
         status=row["status"],
         attempt=row["attempt"],
         lease_until=row["lease_until"],
+        leased_by=row["leased_by"],
     )

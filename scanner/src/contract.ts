@@ -106,6 +106,8 @@ export interface DocumentRow {
   /** Model proposal. Shown separately and ignored until a person records a decision. */
   suggestion?: ModelSuggestion;
   suggestionError?: string;
+  /** Remediation job created when a person marks this file fix. */
+  jobId?: string;
 }
 
 /** Everything the side panel shows for one PDF. */

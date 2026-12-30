@@ -5,12 +5,21 @@ description = "Postgres schema and idempotent enqueue for PDF remediation jobs."
 requires-python = ">=3.9"
 dependencies = [
   "psycopg[binary]>=3.1",
+  "pypdf>=4",
+  "pikepdf>=8",
+  "cryptography>=3.1",
+  "pypdfium2>=4",
+  "Pillow>=9",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8,<9",
 ]
+
+[project.scripts]
+remediation-worker = "remediation.worker:main"
+remediation-enqueue = "remediation.enqueue_fix:main"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -13,6 +13,21 @@ from psycopg import sql
 from remediation.blobs import BlobStore
 from remediation.migrate import migrate
 
+MODEL_ENV = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_MODEL",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL",
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep pytest off live vision APIs even if the developer has a key set."""
+    for name in MODEL_ENV:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture
 def database_url() -> Iterator[str]:
