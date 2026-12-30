@@ -2,7 +2,7 @@
 
 Postgres schema, idempotent enqueue, and a worker that remediates PDFs marked `fix`. Submitting the same bytes again for the same client and pipeline version returns the existing job and does not write a second copy of the file.
 
-The worker audits the PDF, applies metadata and tagging, re-audits the output, and leaves the job in `needs_review`. When `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, it also renders pages and asks a vision model for alt text and link descriptions. Page images are sent to the configured provider. Original PDFs are kept. OCR and publishing are out of this slice.
+The worker audits the PDF, applies metadata and tagging, re-audits the output, and marks the job `succeeded` only when the final audit passes the acceptance rubric. Otherwise it leaves the job in `needs_review` and records `invalid_structure`, `missing_alt_text`, `broken_tables`, or `loop_not_converging` when the final audit or the stop reason matches. Other leftovers stay `human_review`. When `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, it also renders pages and asks a vision model for alt text and link descriptions. Page images are sent to the configured provider. Original PDFs are kept. OCR and publishing are out of this slice.
 
 With no model key, the worker keeps the previous no-model metadata and tagging path.
 
@@ -18,6 +18,10 @@ With no model key, the worker keeps the previous no-model metadata and tagging p
 | `ANTHROPIC_MODEL` | Optional. Default: `claude-sonnet-5-5`. |
 | `OPENAI_API_KEY` | Optional. Used when no Anthropic key is set. |
 | `OPENAI_MODEL` | Optional. Default: `gpt-4o-mini`. |
+| `MAX_FIX_PASSES` | Optional. Fix passes per job. Default: `3`. |
+| `MAX_JOB_TOKENS` | Optional. Prompt plus completion tokens per job. Default: `100000`. |
+| `MAX_JOB_COST_MICROS` | Optional. Cost budget per job, in micros. Default: `500000`. |
+| `COST_MICROS_PER_1K_TOKENS` | Optional. Budget rate used to fill `cost_micros`. Default: `1000`. This is not a live provider price. |
 
 The worker reads `.env` in the current directory and leaves variables that are already set. MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
 
