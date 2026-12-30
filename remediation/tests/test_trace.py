@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import psycopg
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -61,6 +63,42 @@ def test_figure_job_records_model_span_without_secrets(
     monkeypatch.setenv("OPENAI_API_KEY", "secret-test-key")
 
     def fake_post(url, headers, body):
+        blob = json.dumps(body)
+        if "allowed_tools" in blob:
+            content = '{"action":"stop"}'
+            messages = body.get("messages") or []
+            user = ""
+            for message in messages:
+                if message.get("role") == "user":
+                    user = str(message.get("content") or "")
+            marker = "Observation JSON:\n"
+            if marker in user:
+                obs = json.loads(user.split(marker, 1)[1])
+                allowed = obs.get("allowed_tools") or []
+                failing = set(obs.get("failing_checks") or [])
+                fixable = set(obs.get("fixable_checks") or [])
+                used = obs.get("tools_used") or []
+                if "reaudit" in allowed:
+                    action = "reaudit"
+                elif (
+                    "describe" in allowed
+                    and ("figure_alt_text" in failing or "descriptive_links" in failing)
+                    and (not used or used[-1] != "describe")
+                ):
+                    action = "describe"
+                elif used and not fixable:
+                    action = "stop"
+                elif "generate_structure" in allowed:
+                    action = "generate_structure"
+                elif "pikepdf_followup" in allowed:
+                    action = "pikepdf_followup"
+                else:
+                    action = "stop"
+                content = json.dumps({"action": action})
+            return {
+                "choices": [{"message": {"content": content}}],
+                "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+            }
         return {
             "choices": [
                 {
@@ -88,6 +126,7 @@ def test_figure_job_records_model_span_without_secrets(
     finished = spans.get_finished_spans()
     names = [item.name for item in finished]
     assert "describe" in names
+    assert "decide" in names
     assert "render" in names
     model = next(item for item in finished if item.name == "model")
     assert model.attributes is not None

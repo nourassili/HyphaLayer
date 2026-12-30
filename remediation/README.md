@@ -2,7 +2,7 @@
 
 Postgres schema, idempotent enqueue, and a worker that remediates PDFs marked `fix`. Submitting the same bytes again for the same client and pipeline version returns the existing job and does not write a second copy of the file.
 
-The worker claims the least recently served client that has due work, then that client's oldest job, so one client's dump cannot starve another client. After three consecutive model-provider errors, claiming pauses for one minute. The worker audits the PDF, applies metadata and tagging, re-audits the output, and marks the job `succeeded` only when the final audit passes the acceptance rubric. Otherwise it leaves the job in `needs_review` and records `invalid_structure`, `missing_alt_text`, `broken_tables`, or `loop_not_converging` when the final audit or the stop reason matches. Other leftovers stay `human_review`. When `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, it also renders pages and asks a vision model for alt text and link descriptions. Page images are sent to the configured provider. Original PDFs are kept. OCR and publishing are out of this slice.
+The worker claims the least recently served client that has due work, then that client's oldest job, so one client's dump cannot starve another client. After three consecutive model-provider errors, claiming pauses for one minute. The worker audits the PDF, applies metadata and tagging, re-audits the output, and marks the job `succeeded` only when the final audit passes the acceptance rubric. Otherwise it leaves the job in `needs_review` and records `invalid_structure`, `missing_alt_text`, `broken_tables`, or `loop_not_converging` when the final audit or the stop reason matches. Other leftovers stay `human_review`. When `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, the model chooses the next tool after each result: describe, generate structure, fix metadata, pikepdf follow-up, re-audit, or stop. The harness still refuses illegal writes, keeps scans and encrypted files away from writers, enforces token, cost, pass, and step caps, and decides success from the acceptance rubric. Describe still renders pages and asks a vision model for alt text and link descriptions. Page images are sent to the configured provider. Original PDFs are kept. OCR and publishing are out of this slice.
 
 With no model key, the worker keeps the previous no-model metadata and tagging path.
 
@@ -19,10 +19,11 @@ With no model key, the worker keeps the previous no-model metadata and tagging p
 | `OPENAI_API_KEY` | Optional. Used when no Anthropic key is set. |
 | `OPENAI_MODEL` | Optional. Default: `gpt-4o-mini`. |
 | `MAX_FIX_PASSES` | Optional. Fix passes per job. Default: `3`. |
-| `MAX_JOB_TOKENS` | Optional. Prompt plus completion tokens per job. Default: `100000`. |
+| `MAX_AGENT_STEPS` | Optional. Tool calls per job when a model key is set. Default: `12`. |
+| `MAX_JOB_TOKENS` | Optional. Prompt plus completion tokens per job, including decide turns. Default: `100000`. |
 | `MAX_JOB_COST_MICROS` | Optional. Cost budget per job, in micros. Default: `500000`. |
 | `COST_MICROS_PER_1K_TOKENS` | Optional. Budget rate used to fill `cost_micros`. Default: `1000`. This is not a live provider price. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional. When set, job, tool, and model spans are exported over OTLP. Page images and API keys are not attached to spans. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional. When set, job, decide, tool, and model spans are exported over OTLP. Page images and API keys are not attached to spans. |
 
 The worker reads `.env` in the current directory and leaves variables that are already set. MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
 

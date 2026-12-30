@@ -408,20 +408,71 @@ def _apply_pass(
     structure_output: bool,
 ) -> tuple[Path, str]:
     if not has_structure:
+        return apply_named_tool(
+            "generate_structure",
+            source,
+            output_path,
+            fixes,
+            has_structure=has_structure,
+            structure_output=structure_output,
+        )
+    if structure_output:
+        return apply_named_tool(
+            "pikepdf_followup",
+            source,
+            output_path,
+            fixes,
+            has_structure=has_structure,
+            structure_output=structure_output,
+        )
+    return apply_named_tool(
+        "fix_metadata",
+        source,
+        output_path,
+        fixes,
+        has_structure=has_structure,
+        structure_output=structure_output,
+    )
+
+
+def apply_named_tool(
+    tool: str,
+    source: Path,
+    output_path: Path,
+    fixes: dict[str, Any],
+    *,
+    has_structure: bool,
+    structure_output: bool,
+) -> tuple[Path, str]:
+    """Run one writer the harness already allowed. Never tag a file with no structure tree."""
+    safe_fixes = dict(fixes)
+    if not has_structure:
+        safe_fixes.pop("set_tagged", None)
+    if tool == "generate_structure":
+        if has_structure:
+            raise _PassBlocked("tag_failed", "generate_structure runs only when there is no structure tree")
         if not pdf_structure_generator.PIKEPDF_AVAILABLE:
             raise _PassBlocked("pikepdf_missing", "pikepdf is not installed, so an untagged PDF cannot be tagged")
         with span("fix", path_used="structure"):
-            generated = pdf_structure_generator.generate_structure_tree(str(source), str(output_path), fixes=fixes)
+            generated = pdf_structure_generator.generate_structure_tree(
+                str(source), str(output_path), fixes=safe_fixes
+            )
         if generated.get("error"):
             raise _PassBlocked("tag_failed", str(generated["error"]))
         return output_path, "structure"
-    if structure_output:
+    if tool == "pikepdf_followup":
+        if not structure_output:
+            raise _PassBlocked("tag_failed", "pikepdf_followup runs only after structure-generator output")
         with span("fix", path_used="pikepdf"):
-            _apply_pikepdf_followup(source, output_path, fixes)
+            _apply_pikepdf_followup(source, output_path, safe_fixes)
         return output_path, "pikepdf"
-    with span("fix", path_used="metadata"):
-        applied = pdf_metadata_fix.apply_fixes(str(source), fixes)
-    return Path(applied["output"]), "metadata"
+    if tool == "fix_metadata":
+        if not has_structure or structure_output:
+            raise _PassBlocked("tag_failed", "fix_metadata never runs on structure-generator output")
+        with span("fix", path_used="metadata"):
+            applied = pdf_metadata_fix.apply_fixes(str(source), safe_fixes)
+        return Path(applied["output"]), "metadata"
+    raise _PassBlocked("tag_failed", f"{tool} is not a writer")
 
 
 def _apply_pikepdf_followup(source: Path, output_path: Path, fixes: dict[str, Any]) -> None:

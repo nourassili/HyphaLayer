@@ -14,6 +14,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from remediation.accept import accepts, failing_checks
+from remediation import agent as agent_mod
+from remediation.agent import WRITE_ACTIONS, allowed_tools, observation, refuse_reason
 from remediation.blobs import BlobExistsError, BlobStore, artifact_key
 from remediation.breaker import is_open, is_provider_error, record_failure, record_success
 from remediation.claim import (
@@ -31,11 +33,12 @@ from remediation.config import (
     cost_micros_for_tokens,
     database_url,
     load_env_file,
+    max_agent_steps,
     max_fix_passes,
     max_job_cost_micros,
     max_job_tokens,
 )
-from remediation.describe import DescribeError, DescribeResult
+from remediation.describe import DescribeError, DescribeResult, resolve_model
 from remediation.enqueue import Job
 from remediation.failures import classify_failure
 from remediation.migrate import migrate
@@ -48,6 +51,7 @@ from remediation.pipeline import (
     _describe_missing,
     _has_followup_fix,
     _needs_new_descriptions,
+    apply_named_tool,
     build_fixes,
     build_remaining_fixes,
     fixable_checks,
@@ -199,6 +203,22 @@ def _run_job(
         for key, value in described.link_descriptions.items():
             if value and key not in known_links:
                 known_links[key] = value
+
+    if resolve_model() is not None:
+        return _run_agent_job(
+            conn,
+            blobs,
+            job,
+            worker_id=worker_id,
+            work=work,
+            source_path=source_path,
+            source_sha=source_sha,
+            before=before,
+            known_alts=known_alts,
+            known_links=known_links,
+            described_results=described_results,
+            on_batch=on_batch,
+        )
 
     current_path = source_path
     current_audit = before
@@ -387,6 +407,25 @@ def _run_job(
         # Re-audit on the next loop turn, including after a crash between fix and reaudit.
         continue
 
+    return _finish_job(
+        conn,
+        job,
+        worker_id=worker_id,
+        current_audit=current_audit,
+        stop_reason=stop_reason,
+        described_results=described_results,
+    )
+
+
+def _finish_job(
+    conn: psycopg.Connection,
+    job: Job,
+    *,
+    worker_id: str,
+    current_audit: dict[str, Any],
+    stop_reason: str | None,
+    described_results: list[DescribeResult],
+) -> str:
     if accepts(current_audit):
         complete(conn, job_id=job.id, worker_id=worker_id)
         return "succeeded"
@@ -408,6 +447,346 @@ def _run_job(
         message=review_message,
     )
     return "needs_review"
+
+
+def _run_agent_job(
+    conn: psycopg.Connection,
+    blobs: BlobStore,
+    job: Job,
+    *,
+    worker_id: str,
+    work: Path,
+    source_path: Path,
+    source_sha: str,
+    before: dict[str, Any],
+    known_alts: dict[str, str],
+    known_links: dict[str, str],
+    described_results: list[DescribeResult],
+    on_batch,
+) -> str:
+    current_path = source_path
+    current_audit = before
+    current_sha = source_sha
+    structure_output = False
+    needs_reaudit = False
+    passes_done = 0
+    tools_used: list[str] = []
+    pending_action: str | None = None
+    illegal_streak = 0
+    last_refusal: str | None = None
+    stop_reason: str | None = None
+    pass_limit = max_fix_passes()
+    step_limit = max_agent_steps()
+
+    steps = _load_steps(conn, job.id)
+    for step in steps:
+        name = step["step_name"]
+        payload = step["audit_json"] or {}
+        if name == "decide":
+            action = str(payload.get("action") or "")
+            if payload.get("refused"):
+                illegal_streak += 1
+                last_refusal = str(payload.get("reason") or "the action was refused")
+                pending_action = None
+            else:
+                illegal_streak = 0
+                last_refusal = None
+                pending_action = action
+            continue
+        if name == "describe":
+            pending_action = None
+            tools_used.append("describe")
+            continue
+        if name == "fix":
+            pending_action = None
+            artifact = blobs.get(str(step["output_blob_key"])) if step["output_blob_key"] else None
+            if artifact is None:
+                raise RuntimeError(f"artifact for pass {passes_done + 1} is missing")
+            current_path = work / f"pass-{passes_done + 1}.pdf"
+            current_path.write_bytes(artifact)
+            current_sha = str(step["output_sha256"])
+            path_used = str(payload.get("path_used") or "")
+            tool_name = str(payload.get("tool") or "")
+            if path_used == "structure" or tool_name == "generate_structure":
+                structure_output = True
+            tools_used.append(tool_name or "fix")
+            passes_done += 1
+            needs_reaudit = True
+            continue
+        if name == "reaudit":
+            pending_action = None
+            current_audit = payload
+            needs_reaudit = False
+            tools_used.append("reaudit")
+
+    if pending_action == "stop":
+        return _finish_job(
+            conn,
+            job,
+            worker_id=worker_id,
+            current_audit=current_audit,
+            stop_reason="the model stopped",
+            described_results=described_results,
+        )
+    if illegal_streak >= 2:
+        return _finish_job(
+            conn,
+            job,
+            worker_id=worker_id,
+            current_audit=current_audit,
+            stop_reason="two illegal actions",
+            described_results=described_results,
+        )
+
+    while True:
+        if accepts(current_audit) and not needs_reaudit:
+            return _finish_job(
+                conn,
+                job,
+                worker_id=worker_id,
+                current_audit=current_audit,
+                stop_reason=None,
+                described_results=described_results,
+            )
+        steps = _load_steps(conn, job.id)
+        tokens_used, cost_used = _job_spend(steps)
+        at_token_cap = tokens_used >= max_job_tokens()
+        at_cost_cap = cost_used >= max_job_cost_micros()
+        tool_calls = sum(1 for item in tools_used if item != "stop")
+        if pending_action is None:
+            if (
+                not needs_reaudit
+                and passes_done > 0
+                and (at_token_cap or at_cost_cap)
+            ):
+                stop_reason = "the token cap" if at_token_cap else "the cost cap"
+                break
+            if not needs_reaudit and passes_done >= pass_limit:
+                stop_reason = "the fix-pass cap"
+                break
+            if not needs_reaudit and tool_calls >= step_limit:
+                stop_reason = "the agent-step cap"
+                break
+            else:
+                has_structure = bool(current_audit.get("structure", {}).get("has_structure_tree"))
+                allowed = allowed_tools(
+                    has_structure=has_structure,
+                    structure_output=structure_output,
+                    needs_reaudit=needs_reaudit,
+                )
+                obs = observation(
+                    audit_summary=pdf_accessibility_audit.summarize_audit(current_audit),
+                    failing=failing_checks(current_audit),
+                    tools_used=list(tools_used),
+                    allowed=allowed,
+                    has_structure=has_structure,
+                    structure_output=structure_output,
+                    needs_reaudit=needs_reaudit,
+                    last_refusal=last_refusal,
+                    fixable=sorted(fixable_checks(current_audit)),
+                )
+                decided = agent_mod.decide(obs)
+                tokens = decided.prompt_tokens + decided.completion_tokens
+                has_structure = bool(current_audit.get("structure", {}).get("has_structure_tree"))
+                reason = refuse_reason(
+                    decided.action,
+                    has_structure=has_structure,
+                    structure_output=structure_output,
+                    needs_reaudit=needs_reaudit,
+                )
+                decide_turn = sum(1 for step in steps if step["step_name"] == "decide")
+                record_step(
+                    conn,
+                    job_id=job.id,
+                    seq=_next_seq(steps),
+                    step_name="decide",
+                    tool_version=TOOL_VERSION,
+                    input_sha256=_decide_sha(current_sha, decide_turn),
+                    audit_json={
+                        "action": decided.action,
+                        "refused": reason is not None,
+                        "reason": reason,
+                        "allowed_tools": allowed,
+                        "model": decided.model,
+                        "provider": decided.provider,
+                    },
+                    prompt_tokens=decided.prompt_tokens or None,
+                    completion_tokens=decided.completion_tokens or None,
+                    cost_micros=cost_micros_for_tokens(tokens) or None,
+                )
+                record_success(conn)
+                heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
+                if reason is not None:
+                    illegal_streak += 1
+                    last_refusal = reason
+                    pending_action = None
+                    if illegal_streak >= 2:
+                        stop_reason = "two illegal actions"
+                        break
+                    continue
+                illegal_streak = 0
+                last_refusal = None
+                pending_action = decided.action
+
+        action = pending_action
+        pending_action = None
+        if action == "stop":
+            stop_reason = "the model stopped"
+            break
+        if action == "reaudit":
+            with span("reaudit"):
+                after = _audit_or_raise(current_path)
+            record_step(
+                conn,
+                job_id=job.id,
+                seq=_next_seq(_load_steps(conn, job.id)),
+                step_name="reaudit",
+                tool_version=TOOL_VERSION,
+                input_sha256=current_sha,
+                output_sha256=current_sha,
+                audit_json=after,
+                audit_diff={
+                    "before": pdf_accessibility_audit.summarize_audit(current_audit),
+                    "after": pdf_accessibility_audit.summarize_audit(after),
+                },
+            )
+            heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
+            current_audit = after
+            needs_reaudit = False
+            tools_used.append("reaudit")
+            continue
+        if action == "describe":
+            tokens_used, cost_used = _job_spend(_load_steps(conn, job.id))
+            if tokens_used >= max_job_tokens() or cost_used >= max_job_cost_micros():
+                stop_reason = "the token cap" if tokens_used >= max_job_tokens() else "the cost cap"
+                break
+            remaining = fixable_checks(current_audit)
+            fixes = (
+                build_fixes(current_audit, current_path)
+                if not passes_done
+                else build_remaining_fixes(current_audit, current_path, remaining)
+            )
+            stored_describe = _describe_for(_load_steps(conn, job.id), current_sha)
+            if stored_describe is not None:
+                described = DescribeResult.from_json(
+                    stored_describe["audit_json"],
+                    prompt_tokens=stored_describe["prompt_tokens"],
+                    completion_tokens=stored_describe["completion_tokens"],
+                )
+            else:
+                with span("describe"):
+                    described = _describe_missing(
+                        current_path,
+                        current_audit,
+                        fixes,
+                        known_alts=known_alts,
+                        known_links=known_links,
+                        describe_fn=None,
+                        http_post=None,
+                        on_batch=on_batch,
+                        ask_model=True,
+                    )
+                if described is None:
+                    described = DescribeResult()
+                tokens = described.prompt_tokens + described.completion_tokens
+                record_step(
+                    conn,
+                    job_id=job.id,
+                    seq=_next_seq(_load_steps(conn, job.id)),
+                    step_name="describe",
+                    tool_version=TOOL_VERSION,
+                    input_sha256=current_sha,
+                    audit_json=described.as_json(),
+                    prompt_tokens=described.prompt_tokens or None,
+                    completion_tokens=described.completion_tokens or None,
+                    cost_micros=cost_micros_for_tokens(tokens) or None,
+                )
+                described_results.append(described)
+                record_success(conn)
+                heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
+            for key, value in described.alt_texts.items():
+                if value and key not in known_alts:
+                    known_alts[key] = value
+            for key, value in described.link_descriptions.items():
+                if value and key not in known_links:
+                    known_links[key] = value
+            tools_used.append("describe")
+            continue
+        if action in WRITE_ACTIONS:
+            remaining = fixable_checks(current_audit)
+            fixes = (
+                build_fixes(current_audit, current_path)
+                if not passes_done
+                else build_remaining_fixes(current_audit, current_path, remaining)
+            )
+            if known_alts:
+                fixes["alt_texts"] = dict(known_alts)
+            if known_links:
+                fixes["link_descriptions"] = dict(known_links)
+            has_structure = bool(current_audit.get("structure", {}).get("has_structure_tree"))
+            if not has_structure:
+                fixes.pop("set_tagged", None)
+            try:
+                output_path, path_used = apply_named_tool(
+                    action,
+                    current_path,
+                    work / f"pass-{passes_done + 1}.pdf",
+                    fixes,
+                    has_structure=has_structure,
+                    structure_output=structure_output,
+                )
+            except _PassBlocked as blocked_pass:
+                if passes_done:
+                    stop_reason = blocked_pass.message
+                    break
+                needs_review(
+                    conn,
+                    job_id=job.id,
+                    worker_id=worker_id,
+                    category=blocked_pass.category,
+                    message=blocked_pass.message,
+                )
+                return "needs_review"
+            output_bytes = output_path.read_bytes()
+            output_sha = sha256_bytes(output_bytes)
+            out_key = artifact_key(job.id, passes_done + 1)
+            _store_artifact(blobs, out_key, output_bytes)
+            record_step(
+                conn,
+                job_id=job.id,
+                seq=_next_seq(_load_steps(conn, job.id)),
+                step_name="fix",
+                tool_version=TOOL_VERSION,
+                input_sha256=current_sha,
+                output_sha256=output_sha,
+                output_blob_key=out_key,
+                audit_json={"path_used": path_used, "tool": action, "fixes": fixes},
+            )
+            heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
+            current_path = work / f"pass-{passes_done + 1}.pdf"
+            current_path.write_bytes(output_bytes)
+            current_sha = output_sha
+            if path_used == "structure":
+                structure_output = True
+            passes_done += 1
+            needs_reaudit = True
+            tools_used.append(action)
+            continue
+        stop_reason = "the model stopped"
+        break
+
+    return _finish_job(
+        conn,
+        job,
+        worker_id=worker_id,
+        current_audit=current_audit,
+        stop_reason=stop_reason,
+        described_results=described_results,
+    )
+
+
+def _decide_sha(current_sha: str, turn: int) -> str:
+    return sha256_bytes(f"{current_sha}:decide:{turn}".encode("utf-8"))
 
 
 def process_available(
@@ -495,7 +874,7 @@ def _job_spend(steps: list[dict[str, Any]]) -> tuple[int, int]:
     tokens = 0
     cost = 0
     for step in steps:
-        if step["step_name"] != "describe":
+        if step["step_name"] not in {"describe", "decide"}:
             continue
         step_tokens = int(step["prompt_tokens"] or 0) + int(step["completion_tokens"] or 0)
         tokens += step_tokens
