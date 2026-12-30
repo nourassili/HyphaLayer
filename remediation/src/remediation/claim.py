@@ -17,27 +17,58 @@ MAX_ATTEMPTS = 3
 RETRY_DELAY = timedelta(minutes=1)
 
 _CLAIM = """
-WITH picked AS (
-    SELECT id FROM jobs
+WITH due_clients AS (
+    SELECT DISTINCT client_id
+    FROM jobs
     WHERE next_run_at <= now()
       AND (
         status IN ('queued', 'retry_wait')
         OR (status = 'leased' AND lease_until <= now())
       )
-    ORDER BY next_run_at, id
-    FOR UPDATE SKIP LOCKED
+),
+picked_client AS (
+    SELECT c.id
+    FROM clients c
+    INNER JOIN due_clients d ON d.client_id = c.id
+    ORDER BY c.last_claimed_at NULLS FIRST, c.created_at, c.id
+    FOR UPDATE OF c SKIP LOCKED
+    LIMIT 1
+),
+picked AS (
+    SELECT jobs.id
+    FROM jobs
+    INNER JOIN picked_client ON jobs.client_id = picked_client.id
+    WHERE jobs.next_run_at <= now()
+      AND (
+        jobs.status IN ('queued', 'retry_wait')
+        OR (jobs.status = 'leased' AND jobs.lease_until <= now())
+      )
+    ORDER BY jobs.next_run_at, jobs.id
+    FOR UPDATE OF jobs SKIP LOCKED
     LIMIT %s
+),
+leased AS (
+    UPDATE jobs
+    SET status = 'leased',
+        leased_by = %s,
+        lease_until = now() + %s,
+        updated_at = now()
+    FROM picked
+    WHERE jobs.id = picked.id
+    RETURNING
+        jobs.id, jobs.client_id, jobs.document_id, jobs.pipeline_version,
+        jobs.status, jobs.attempt, jobs.lease_until, jobs.leased_by
+),
+stamped AS (
+    UPDATE clients
+    SET last_claimed_at = now()
+    WHERE id IN (SELECT client_id FROM leased)
+    RETURNING id
 )
-UPDATE jobs
-SET status = 'leased',
-    leased_by = %s,
-    lease_until = now() + %s,
-    updated_at = now()
-FROM picked
-WHERE jobs.id = picked.id
-RETURNING
-    jobs.id, jobs.client_id, jobs.document_id, jobs.pipeline_version,
-    jobs.status, jobs.attempt, jobs.lease_until, jobs.leased_by
+SELECT
+    leased.id, leased.client_id, leased.document_id, leased.pipeline_version,
+    leased.status, leased.attempt, leased.lease_until, leased.leased_by
+FROM leased
 """
 
 _HEARTBEAT = """
@@ -124,10 +155,11 @@ def claim(
     limit: int = 1,
     lease: timedelta = DEFAULT_LEASE,
 ) -> list[Job]:
-    """Lock due jobs, mark them leased, and commit.
+    """Lock the least recently served due client, then that client's due jobs.
 
-    Postgres runs FOR UPDATE SKIP LOCKED inside the statement below. A second
-    claim running at the same time skips those rows instead of taking them.
+    Postgres runs FOR UPDATE SKIP LOCKED on the client row and the job rows.
+    A second claim skips a client another worker already locked and takes the
+    next due client.
     """
     worker = _worker(worker_id)
     if limit < 1:

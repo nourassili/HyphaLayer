@@ -9,7 +9,7 @@ from remediation.enqueue import create_client, enqueue
 from remediation.migrate import migrate
 
 EXPECTED_COLUMNS = {
-    "clients": {"id", "name", "created_at"},
+    "clients": {"id", "name", "created_at", "last_claimed_at"},
     "documents": {"id", "client_id", "source_sha256", "byte_size", "blob_key", "created_at"},
     "jobs": {
         "id",
@@ -49,11 +49,16 @@ def test_migrate_twice(database_url: str) -> None:
     with psycopg.connect(database_url) as conn:
         first = migrate(conn)
         second = migrate(conn)
-        assert first == ["001_schema.sql", "002_claim_index.sql", "003_retry_claim_index.sql"]
+        assert first == [
+            "001_schema.sql",
+            "002_claim_index.sql",
+            "003_retry_claim_index.sql",
+            "004_client_lanes.sql",
+        ]
         assert second == []
         recorded = conn.execute("SELECT count(*) FROM schema_migrations").fetchone()
         assert recorded is not None
-        assert recorded[0] == 3
+        assert recorded[0] == 4
         index = conn.execute(
             """
             SELECT indexdef FROM pg_indexes
@@ -62,6 +67,14 @@ def test_migrate_twice(database_url: str) -> None:
         ).fetchone()
         assert index is not None
         assert "next_run_at" in index[0] and "queued" in index[0] and "leased" in index[0] and "retry_wait" in index[0]
+        lane_index = conn.execute(
+            """
+            SELECT indexdef FROM pg_indexes
+            WHERE schemaname = 'public' AND indexname = 'jobs_client_claimable_idx'
+            """
+        ).fetchone()
+        assert lane_index is not None
+        assert "client_id" in lane_index[0] and "next_run_at" in lane_index[0]
         for table, expected in EXPECTED_COLUMNS.items():
             rows = conn.execute(
                 """
