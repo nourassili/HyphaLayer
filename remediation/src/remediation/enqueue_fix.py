@@ -10,7 +10,13 @@ from pathlib import Path
 import psycopg
 
 from remediation.blobs import BlobStore
-from remediation.config import DEFAULT_CLIENT_NAME, DEFAULT_PIPELINE_VERSION, blob_root, database_url
+from remediation.config import (
+    DEFAULT_CLIENT_NAME,
+    DEFAULT_PIPELINE_VERSION,
+    blob_root,
+    database_url,
+    load_env_file,
+)
 from remediation.enqueue import enqueue, get_or_create_client
 from remediation.migrate import migrate
 
@@ -32,6 +38,7 @@ def enqueue_pdf(pdf_bytes: bytes, *, client_name: str = DEFAULT_CLIENT_NAME) -> 
 
 
 def main() -> None:
+    load_env_file()
     parser = argparse.ArgumentParser(description="Enqueue a PDF for remediation.")
     parser.add_argument("--pdf", required=True, help="Path to the source PDF.")
     parser.add_argument("--client", default=DEFAULT_CLIENT_NAME)

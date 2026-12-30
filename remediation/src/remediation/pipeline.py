@@ -1,4 +1,4 @@
-"""Audit a PDF, apply metadata and tagging, then audit the output. No model calls."""
+"""Audit a PDF, optionally describe figures and links, then tag or fix metadata."""
 
 from __future__ import annotations
 
@@ -7,11 +7,14 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from pypdf import PdfReader
 
-TOOL_VERSION = "pdf-remediate-v1"
+from remediation.describe import DescribeResult, describe_pdf, resolve_model
+from remediation.inventory import build_inventory
+
+TOOL_VERSION = "pdf-remediate-v2"
 MIN_TEXT_CHARS = 25
 PDF_TOOLS = Path(__file__).resolve().parents[2] / "pdf_tools"
 
@@ -22,10 +25,12 @@ import pdf_accessibility_audit  # noqa: E402
 import pdf_metadata_fix  # noqa: E402
 import pdf_structure_generator  # noqa: E402
 
+DescribeFn = Callable[..., DescribeResult]
+
 
 @dataclass
 class PipelineResult:
-    """Outcome of one no-model remediation pass."""
+    """Outcome of one remediation pass."""
 
     blocked: bool
     category: str | None
@@ -37,6 +42,7 @@ class PipelineResult:
     fixes: dict[str, Any] = field(default_factory=dict)
     before_sha256: str = ""
     after_sha256: str | None = None
+    describe: DescribeResult | None = None
 
     @property
     def audit_diff(self) -> dict[str, Any] | None:
@@ -52,7 +58,14 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def run_pipeline(source: Path, work_dir: Path) -> PipelineResult:
+def run_pipeline(
+    source: Path,
+    work_dir: Path,
+    *,
+    describe_fn: DescribeFn | None = None,
+    http_post: Callable[..., dict[str, Any]] | None = None,
+    on_batch: Callable[[], None] | None = None,
+) -> PipelineResult:
     """Copy source into work_dir, remediate it, and return audits plus output bytes."""
     work_dir.mkdir(parents=True, exist_ok=True)
     working = work_dir / "source.pdf"
@@ -84,6 +97,14 @@ def run_pipeline(source: Path, work_dir: Path) -> PipelineResult:
         )
 
     fixes = build_fixes(before, working)
+    described = _maybe_describe(
+        working,
+        before,
+        fixes,
+        describe_fn=describe_fn,
+        http_post=http_post,
+        on_batch=on_batch,
+    )
     tagged = bool(before.get("structure", {}).get("has_structure_tree"))
     if tagged:
         applied = pdf_metadata_fix.apply_fixes(str(working), fixes)
@@ -98,6 +119,7 @@ def run_pipeline(source: Path, work_dir: Path) -> PipelineResult:
                 before=before,
                 fixes=fixes,
                 before_sha256=before_sha,
+                describe=described,
             )
         output_path = work_dir / "source_accessible.pdf"
         generated = pdf_structure_generator.generate_structure_tree(
@@ -111,6 +133,7 @@ def run_pipeline(source: Path, work_dir: Path) -> PipelineResult:
                 before=before,
                 fixes=fixes,
                 before_sha256=before_sha,
+                describe=described,
             )
         path_used = "structure"
 
@@ -129,6 +152,7 @@ def run_pipeline(source: Path, work_dir: Path) -> PipelineResult:
         fixes=fixes,
         before_sha256=before_sha,
         after_sha256=sha256_bytes(output_bytes),
+        describe=described,
     )
 
 
@@ -152,6 +176,36 @@ def build_fixes(audit: dict[str, Any], pdf_path: Path) -> dict[str, Any]:
     if audit.get("structure", {}).get("has_structure_tree"):
         fixes["set_tagged"] = True
     return fixes
+
+
+def _maybe_describe(
+    pdf_path: Path,
+    audit: dict[str, Any],
+    fixes: dict[str, Any],
+    *,
+    describe_fn: DescribeFn | None,
+    http_post: Callable[..., dict[str, Any]] | None,
+    on_batch: Callable[[], None] | None,
+) -> DescribeResult | None:
+    if describe_fn is None and resolve_model() is None:
+        return None
+    inventory = build_inventory(pdf_path, audit)
+    if inventory.empty:
+        return None
+    if describe_fn is not None:
+        described = describe_fn(pdf_path, inventory)
+    else:
+        described = describe_pdf(pdf_path, inventory, http_post=http_post, on_batch=on_batch)
+    if described.alt_texts:
+        fixes["alt_texts"] = described.alt_texts
+    if described.link_descriptions:
+        fixes["link_descriptions"] = described.link_descriptions
+    title_status = audit.get("document_properties", {}).get("document_title", {}).get("status")
+    if title_status in {"fail", "warn"} and described.title:
+        fixes["title"] = described.title
+    if described.subject and "subject" not in fixes:
+        fixes["subject"] = described.subject
+    return described
 
 
 def _blocked_reason(path: Path) -> tuple[str, str] | None:
