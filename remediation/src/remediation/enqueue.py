@@ -57,6 +57,22 @@ def create_client(conn: psycopg.Connection, *, name: str) -> Client:
     return client
 
 
+def get_or_create_client(conn: psycopg.Connection, *, name: str) -> Client:
+    """Return the named client, creating it when this is the first enqueue."""
+    cleaned = name.strip()
+    if not cleaned:
+        raise ValueError("client name is required")
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            "SELECT id, name FROM clients WHERE name = %s ORDER BY created_at, id LIMIT 1",
+            (cleaned,),
+        )
+        row = cur.fetchone()
+    if row:
+        return Client(id=row["id"], name=row["name"])
+    return create_client(conn, name=cleaned)
+
+
 def enqueue(
     conn: psycopg.Connection,
     blobs: BlobStore,

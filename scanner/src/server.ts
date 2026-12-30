@@ -5,8 +5,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { DOC_DECISIONS, decisionOf, fail, groupFailures, ok } from "./contract.ts";
 import type { ApiResponse, DocDecision, DocumentSummary, FailureGroup, ModelSuggestion } from "./contract.ts";
 import { crawl } from "./crawl.ts";
-import { MAX_BATCH, documentsToCsv, listRecords, readRecord, setDecision, uploadBatch, writeRecord } from "./documents.ts";
+import { MAX_BATCH, documentsToCsv, listRecords, pdfKey, readRecord, setDecision, uploadBatch, writeRecord } from "./documents.ts";
 import type { DocumentRecord, FetchOne } from "./documents.ts";
+import { enqueueFixFromEnv } from "./enqueueFix.ts";
+import type { EnqueueFix } from "./enqueueFix.ts";
 import { fetchPdf } from "./pdf.ts";
 import { pdfAction, pdfNextStep } from "./pdfActions.ts";
 import type { PdfAction } from "./pdfActions.ts";
@@ -120,6 +122,11 @@ export interface AppOptions {
    * A suggestion is never written into the person's decision.
    */
   suggestDecision?: (record: DocumentRecord) => Promise<FreshSuggestion | undefined>;
+  /**
+   * Enqueues a stored PDF for remediation after a person marks it fix.
+   * Replaced in tests. The default talks to Postgres only when DATABASE_URL is set.
+   */
+  enqueueFix?: EnqueueFix;
 }
 
 const DOC_STATUSES: DocStatus[] = ["discovered", "fetched", "fetch_failed", "skipped", "analyzing", "analyzed", "analysis_failed"];
@@ -150,6 +157,7 @@ function rowOf(r: DocumentRecord): DocumentRow {
     decisionNote: r.decisionNote,
     suggestion: r.suggestion,
     suggestionError: r.suggestionError,
+    jobId: r.jobId,
   };
 }
 
@@ -231,6 +239,7 @@ export function createApp(opts: AppOptions) {
   let latestId: string | undefined;
   const runScan = opts.runScan ?? crawl;
   const suggestFn = opts.suggestDecision ?? ((record: DocumentRecord) => suggestFromDocument(suggestInputFrom(record)));
+  const enqueueFn = opts.enqueueFix ?? enqueueFixFromEnv();
   let running = false;
 
   function remember(site: { id: string; startUrl: string; summary: ScanSummary; shareToken: string }) {
@@ -634,8 +643,28 @@ export function createApp(opts: AppOptions) {
             decisionNote: note,
           });
           if (!updated) return send(res, 404, fail("DOCUMENT_NOT_FOUND", "No document with that id."));
-          const detail: DocumentDetail = { ...rowOf(updated), analysis: updated.analysis };
-          if (updated.sha256) detail.fileUrl = await storage.signedUrl(`pdfs/${updated.sha256}.pdf`, FILE_LINK_SECONDS);
+          let saved = updated;
+          if (body.decision === "fix" && enqueueFn) {
+            if (!saved.sha256) {
+              return send(res, 409, fail("FILE_NOT_STORED", "This PDF has no stored file to remediate."));
+            }
+            const bytes = await storage.get(pdfKey(saved.sha256));
+            if (!bytes) {
+              return send(res, 409, fail("FILE_NOT_STORED", "The stored PDF is missing, so it cannot be queued for a fix."));
+            }
+            try {
+              const jobId = await enqueueFn(bytes);
+              if (jobId) {
+                saved = { ...saved, jobId, updatedAt: new Date().toISOString() };
+                await writeRecord(storage, saved);
+              }
+            } catch (err) {
+              const message = err instanceof Error ? err.message.split("\n")[0] : "The remediation queue did not accept this file.";
+              return send(res, 502, fail("ENQUEUE_FAILED", message));
+            }
+          }
+          const detail: DocumentDetail = { ...rowOf(saved), analysis: saved.analysis };
+          if (saved.sha256) detail.fileUrl = await storage.signedUrl(`pdfs/${saved.sha256}.pdf`, FILE_LINK_SECONDS);
           return send(res, 200, ok(detail));
         }
 

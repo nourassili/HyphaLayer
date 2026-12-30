@@ -49,11 +49,11 @@ def test_migrate_twice(database_url: str) -> None:
     with psycopg.connect(database_url) as conn:
         first = migrate(conn)
         second = migrate(conn)
-        assert first == ["001_schema.sql", "002_claim_index.sql"]
+        assert first == ["001_schema.sql", "002_claim_index.sql", "003_retry_claim_index.sql"]
         assert second == []
         recorded = conn.execute("SELECT count(*) FROM schema_migrations").fetchone()
         assert recorded is not None
-        assert recorded[0] == 2
+        assert recorded[0] == 3
         index = conn.execute(
             """
             SELECT indexdef FROM pg_indexes
@@ -61,7 +61,7 @@ def test_migrate_twice(database_url: str) -> None:
             """
         ).fetchone()
         assert index is not None
-        assert "next_run_at" in index[0] and "queued" in index[0] and "leased" in index[0]
+        assert "next_run_at" in index[0] and "queued" in index[0] and "leased" in index[0] and "retry_wait" in index[0]
         for table, expected in EXPECTED_COLUMNS.items():
             rows = conn.execute(
                 """

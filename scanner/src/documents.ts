@@ -171,6 +171,7 @@ export async function uploadBatch(
         decision: existing?.decision,
         decidedAt: existing?.decidedAt,
         decisionNote: existing?.decisionNote,
+        jobId: existing?.jobId,
       });
       return { id, url: item.url, outcome: "fetch_failed", status: "fetch_failed", message: fetched.failure.message };
     }
@@ -189,6 +190,7 @@ export async function uploadBatch(
       decision: existing?.decision,
       decidedAt: existing?.decidedAt,
       decisionNote: existing?.decisionNote,
+      jobId: existing?.jobId,
     });
     // The marker goes last: the worker never sees a record whose file is not yet stored.
     await storage.put(queueKey(id), new Uint8Array());
