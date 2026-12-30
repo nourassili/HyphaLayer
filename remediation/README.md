@@ -38,6 +38,17 @@ python -m remediation.worker
 
 `--once` claims whatever is due and exits.
 
+## Eval
+
+The frozen set is `eval/manifest.json` and the PDFs in `eval/fixtures/`. Seven of the ten files are held out. A default run clears model keys and writes a no-model baseline.
+
+```bash
+remediation-eval run --out eval-report.json
+remediation-eval compare before.json after.json
+```
+
+Held-out small-edit acceptance counts a file when the rubric passes, or when the only remaining checks are `font_embedding` or `heading_hierarchy`. The quoted bar is 70%. Pass `--live-model` to keep a configured vision key.
+
 ## Tests
 
 Tests need Postgres 16. They create and drop a database per test, so the role in `DATABASE_URL` must be allowed to create databases. The database named in the URL only has to exist. Tests clear model keys so they do not call a live API.

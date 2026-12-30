@@ -1,0 +1,74 @@
+{
+  "files": [
+    {
+      "id": "text-agenda",
+      "path": "fixtures/text-agenda.pdf",
+      "sha256": "29dfb0fda4d2073df9ac888f88147625ef88078c7cd0a00c2e4797306036b272",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "text-minutes",
+      "path": "fixtures/text-minutes.pdf",
+      "sha256": "ca5eec762507baaec0a245c31c6c92adf466bd7d7eeeb8b46c61ececdd41b07c",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "figure-no-alt",
+      "path": "fixtures/figure-no-alt.pdf",
+      "sha256": "79dda9ffc28052955fb3dc4ef80e191092a2a0b47915ce4216e3312106e1e1d2",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "figure-link",
+      "path": "fixtures/figure-link.pdf",
+      "sha256": "d1ba20e7b1959caf6dccf4ee33bbe2235fb27df1a4a4d9044ea11c29be3fbdb0",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "table-no-headers",
+      "path": "fixtures/table-no-headers.pdf",
+      "sha256": "26085303567f5161ae9ba2f8a3d6664bc57ae1715db98e750fc83da2acc8edd4",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "scan",
+      "path": "fixtures/scan.pdf",
+      "sha256": "2350a7f2a4479bdc79f87778a0edbc266ce7923a73b8c3afe78bb10a9030b99f",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "encrypted",
+      "path": "fixtures/encrypted.pdf",
+      "sha256": "453154064737ab314ea51645bb56e9ebf36a768ab9d3b6041f50fec36f31bbf4",
+      "split": "held_out",
+      "pages": 1
+    },
+    {
+      "id": "tune-text-notice",
+      "path": "fixtures/tune-text-notice.pdf",
+      "sha256": "4e69bc664778be03944af894b120c4a05780e30d2b7ec25b6f48ba8b167dc9a2",
+      "split": "tune",
+      "pages": 1
+    },
+    {
+      "id": "tune-text-calendar",
+      "path": "fixtures/tune-text-calendar.pdf",
+      "sha256": "9f2d678c98f2e6319639258e495270a2b0f8ffe11e0100c21b8154bd565518f3",
+      "split": "tune",
+      "pages": 1
+    },
+    {
+      "id": "tune-figure",
+      "path": "fixtures/tune-figure.pdf",
+      "sha256": "8c8e0b88b317fc22e0984af78c0ec36050779ef1e8fbde3250b6cdb8fbec14fc",
+      "split": "tune",
+      "pages": 1
+    }
+  ]
+}

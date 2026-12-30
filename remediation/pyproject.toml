@@ -20,6 +20,7 @@ dev = [
 [project.scripts]
 remediation-worker = "remediation.worker:main"
 remediation-enqueue = "remediation.enqueue_fix:main"
+remediation-eval = "remediation.eval:main"
 
 [build-system]
 requires = ["setuptools>=68"]
