@@ -70,6 +70,28 @@ class DescribeResult:
             "provider": self.provider,
         }
 
+    @classmethod
+    def from_json(
+        cls,
+        data: dict[str, Any] | None,
+        *,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+    ) -> DescribeResult:
+        payload = data or {}
+        return cls(
+            alt_texts=dict(payload.get("alt_texts") or {}),
+            link_descriptions=dict(payload.get("link_descriptions") or {}),
+            title=payload.get("title"),
+            subject=payload.get("subject"),
+            prompt_tokens=int(prompt_tokens or 0),
+            completion_tokens=int(completion_tokens or 0),
+            omitted_pages=list(payload.get("omitted_pages") or []),
+            omitted_figures=int(payload.get("omitted_figures") or 0),
+            model=str(payload.get("model") or ""),
+            provider=str(payload.get("provider") or ""),
+        )
+
 
 def resolve_model() -> ModelCall | None:
     """Anthropic key wins. OpenAI is used only when no Anthropic key is set."""
