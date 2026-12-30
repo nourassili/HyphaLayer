@@ -14,6 +14,7 @@ from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import create_client, enqueue
 from remediation.pipeline import TOOL_VERSION, pdf_accessibility_audit, run_pipeline, sha256_bytes
 from remediation.worker import process_available
+from tests.agent_helpers import install_loop_decide
 from tests.pdf_fixtures import blank_pdf_bytes, figure_link_pdf_bytes, text_pdf_bytes
 
 
@@ -100,6 +101,7 @@ def test_worker_records_describe_step_when_model_runs(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
 
     def fake_describe(pdf_path, inventory, **kwargs):
         return DescribeResult(
@@ -127,19 +129,34 @@ def test_worker_records_describe_step_when_model_runs(
         (job.id,),
     ).fetchone()
     assert row == ("needs_review", "human_review")
-    steps = conn.execute(
-        "SELECT step_name, prompt_tokens, completion_tokens FROM job_steps WHERE job_id = %s ORDER BY seq",
+    describe = conn.execute(
+        """
+        SELECT prompt_tokens, completion_tokens
+        FROM job_steps
+        WHERE job_id = %s AND step_name = 'describe'
+        ORDER BY seq
+        """,
         (job.id,),
-    ).fetchall()
-    assert [step[0] for step in steps] == ["audit", "describe", "fix", "reaudit"]
-    assert steps[1][1] == 9
-    assert steps[1][2] == 5
+    ).fetchone()
+    assert describe == (9, 5)
+    names = [
+        step[0]
+        for step in conn.execute(
+            "SELECT step_name FROM job_steps WHERE job_id = %s ORDER BY seq",
+            (job.id,),
+        ).fetchall()
+    ]
+    assert "decide" in names
+    assert "describe" in names
+    assert "fix" in names
+    assert "reaudit" in names
 
 
 def test_worker_records_a_fix_and_reaudit_for_each_pass(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
     calls = {"n": 0}
 
     def fake_describe(pdf_path, inventory, **kwargs):
@@ -170,19 +187,16 @@ def test_worker_records_a_fix_and_reaudit_for_each_pass(
         (job.id,),
     ).fetchone()
     assert row == ("needs_review", "human_review")
-    steps = conn.execute(
-        "SELECT step_name FROM job_steps WHERE job_id = %s ORDER BY seq",
-        (job.id,),
-    ).fetchall()
-    assert [step[0] for step in steps] == [
-        "audit",
-        "describe",
-        "fix",
-        "reaudit",
-        "describe",
-        "fix",
-        "reaudit",
+    names = [
+        step[0]
+        for step in conn.execute(
+            "SELECT step_name FROM job_steps WHERE job_id = %s ORDER BY seq",
+            (job.id,),
+        ).fetchall()
     ]
+    assert names.count("describe") == 2
+    assert names.count("fix") == 2
+    assert names.count("reaudit") == 2
     first = blobs.get(artifact_key(job.id, 1))
     second = blobs.get(artifact_key(job.id, 2))
     assert first is not None and first.startswith(b"%PDF")
@@ -348,6 +362,7 @@ def test_resume_after_describe_reuses_stored_alt_text(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
     pdf = figure_link_pdf_bytes()
     client = create_client(conn, name="myceliacheck")
     job = enqueue(conn, blobs, client_id=client.id, pdf_bytes=pdf, pipeline_version="pdf-remediate-v2")
@@ -415,11 +430,16 @@ def test_resume_after_describe_reuses_stored_alt_text(
         if root is not None:
             walk(root)
     assert "A red square beside the agenda title." in alts
-    steps = conn.execute(
-        "SELECT step_name FROM job_steps WHERE job_id = %s ORDER BY seq",
-        (job.id,),
-    ).fetchall()
-    assert [step[0] for step in steps] == ["audit", "describe", "fix", "reaudit"]
+    names = [
+        step[0]
+        for step in conn.execute(
+            "SELECT step_name FROM job_steps WHERE job_id = %s ORDER BY seq",
+            (job.id,),
+        ).fetchall()
+    ]
+    assert names[:2] == ["audit", "describe"]
+    assert "fix" in names
+    assert "reaudit" in names
 
 
 def test_resume_after_fix_reaudits_the_stored_artifact(
@@ -479,6 +499,7 @@ def test_describe_step_stores_cost_micros(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("COST_MICROS_PER_1K_TOKENS", "1000")
+    install_loop_decide(monkeypatch)
 
     def fake_describe(pdf_path, inventory, **kwargs):
         return DescribeResult(
@@ -512,6 +533,7 @@ def test_token_cap_skips_a_later_describe(
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("MAX_JOB_TOKENS", "10")
+    install_loop_decide(monkeypatch)
     calls = {"n": 0}
 
     def fake_describe(pdf_path, inventory, **kwargs):
@@ -559,6 +581,7 @@ def test_resume_counts_stored_describe_tokens_toward_the_cap(
     claimed = claim(conn, worker_id="worker-a", limit=1)[0]
     before, output, after = _first_pass_with_describe(pdf)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
     source_sha = sha256_bytes(pdf)
     output_sha = sha256_bytes(output)
     out_key = artifact_key(job.id, 1)
@@ -640,6 +663,7 @@ def test_worker_retries_when_describe_fails(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
 
     def boom(pdf_path, inventory, **kwargs):
         raise DescribeError("model request failed: HTTP 500")

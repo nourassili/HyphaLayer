@@ -25,6 +25,8 @@ NON_CONVERGING_STOPS = frozenset(
         "the fix-pass cap",
         "the token cap",
         "the cost cap",
+        "the agent-step cap",
+        "two illegal actions",
     }
 )
 

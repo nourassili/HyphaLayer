@@ -10,6 +10,7 @@ from remediation.claim import claim
 from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import create_client, enqueue
 from remediation.worker import process_available
+from tests.agent_helpers import install_loop_decide
 from tests.pdf_fixtures import figure_link_pdf_bytes, text_pdf_bytes
 
 
@@ -80,6 +81,7 @@ def test_successful_describe_resets_the_breaker(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
     record_failure(conn)
     record_failure(conn)
 
@@ -111,6 +113,7 @@ def test_one_describe_error_still_retries_the_job(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    install_loop_decide(monkeypatch)
 
     def boom(pdf_path, inventory, **kwargs):
         raise DescribeError("model request failed: HTTP 500")

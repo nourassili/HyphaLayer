@@ -8,6 +8,7 @@ from pathlib import Path
 DEFAULT_CLIENT_NAME = "myceliacheck"
 DEFAULT_PIPELINE_VERSION = "pdf-remediate-v2"
 DEFAULT_MAX_FIX_PASSES = 3
+DEFAULT_MAX_AGENT_STEPS = 12
 DEFAULT_MAX_JOB_TOKENS = 100_000
 DEFAULT_MAX_JOB_COST_MICROS = 500_000
 DEFAULT_COST_MICROS_PER_1K_TOKENS = 1000
@@ -29,6 +30,10 @@ def blob_root() -> Path:
 
 def max_fix_passes() -> int:
     return _positive_int("MAX_FIX_PASSES", DEFAULT_MAX_FIX_PASSES)
+
+
+def max_agent_steps() -> int:
+    return _positive_int("MAX_AGENT_STEPS", DEFAULT_MAX_AGENT_STEPS)
 
 
 def max_job_tokens() -> int:

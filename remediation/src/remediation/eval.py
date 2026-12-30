@@ -175,7 +175,11 @@ def _score_job(
 
     remaining = failing_checks(_final_audit(steps))
     iterations = sum(1 for step in steps if step["step_name"] == "fix")
-    cost = sum(int(step["cost_micros"] or 0) for step in steps if step["step_name"] == "describe")
+    cost = sum(
+        int(step["cost_micros"] or 0)
+        for step in steps
+        if step["step_name"] in {"describe", "decide"}
+    )
     pages = int(manifest_row["pages"] or 0)
     status = str(job["status"])
     return {
