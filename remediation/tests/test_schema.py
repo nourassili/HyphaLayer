@@ -27,6 +27,7 @@ EXPECTED_COLUMNS = {
         "created_at",
         "updated_at",
     },
+    "provider_breaker": {"id", "consecutive_failures", "open_until"},
     "job_steps": {
         "job_id",
         "seq",
@@ -54,11 +55,12 @@ def test_migrate_twice(database_url: str) -> None:
             "002_claim_index.sql",
             "003_retry_claim_index.sql",
             "004_client_lanes.sql",
+            "005_provider_breaker.sql",
         ]
         assert second == []
         recorded = conn.execute("SELECT count(*) FROM schema_migrations").fetchone()
         assert recorded is not None
-        assert recorded[0] == 4
+        assert recorded[0] == 5
         index = conn.execute(
             """
             SELECT indexdef FROM pg_indexes

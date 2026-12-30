@@ -15,6 +15,7 @@ from psycopg.rows import dict_row
 
 from remediation.accept import accepts, failing_checks
 from remediation.blobs import BlobExistsError, BlobStore, artifact_key
+from remediation.breaker import is_open, is_provider_error, record_failure, record_success
 from remediation.claim import (
     DEFAULT_LEASE,
     LeaseLost,
@@ -87,12 +88,15 @@ def process_one(
         try:
             return _run_job(conn, blobs, job, worker_id=worker_id, work=work, source_path=source_path, on_batch=_beat)
         except DescribeError as exc:
+            message = str(exc).split("\n")[0]
+            if is_provider_error(message):
+                record_failure(conn)
             return fail_or_retry(
                 conn,
                 job_id=job.id,
                 worker_id=worker_id,
                 category="describe_error",
-                message=str(exc).split("\n")[0],
+                message=message,
             )
         except Exception as exc:
             return fail_or_retry(
@@ -312,6 +316,7 @@ def _run_job(
                     cost_micros=cost_micros_for_tokens(tokens) or None,
                 )
                 described_results.append(described)
+                record_success(conn)
                 heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
                 steps = _load_steps(conn, job.id)
         if passes_done and not _has_followup_fix(fixes, remaining):
@@ -389,6 +394,8 @@ def process_available(
     limit: int = 1,
 ) -> int:
     """Claim and run up to limit due jobs. Returns how many were handled."""
+    if is_open(conn):
+        return 0
     handled = 0
     for job in claim(conn, worker_id=worker_id, limit=limit):
         try:
