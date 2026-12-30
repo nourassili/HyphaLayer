@@ -474,6 +474,167 @@ def test_resume_after_fix_reaudits_the_stored_artifact(
     assert row == ("needs_review", "human_review")
 
 
+def test_describe_step_stores_cost_micros(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("COST_MICROS_PER_1K_TOKENS", "1000")
+
+    def fake_describe(pdf_path, inventory, **kwargs):
+        return DescribeResult(
+            alt_texts={"0": "A red square beside the agenda title."},
+            link_descriptions={"1_0": "City council meeting agenda"},
+            prompt_tokens=9,
+            completion_tokens=5,
+            model="fake",
+            provider="test",
+        )
+
+    monkeypatch.setattr("remediation.pipeline.describe_pdf", fake_describe)
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=figure_link_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT cost_micros FROM job_steps WHERE job_id = %s AND step_name = 'describe'",
+        (job.id,),
+    ).fetchone()
+    assert row == (14,)
+
+
+def test_token_cap_skips_a_later_describe(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("MAX_JOB_TOKENS", "10")
+    calls = {"n": 0}
+
+    def fake_describe(pdf_path, inventory, **kwargs):
+        calls["n"] += 1
+        return DescribeResult(
+            prompt_tokens=9,
+            completion_tokens=5,
+            model="fake",
+            provider="test",
+        )
+
+    monkeypatch.setattr("remediation.pipeline.describe_pdf", fake_describe)
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=figure_link_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT status, failure_category, failure_message FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert calls["n"] == 1
+    assert row[0] == "needs_review"
+    assert row[1] == "human_review"
+    assert "token cap" in (row[2] or "")
+    describes = conn.execute(
+        "SELECT count(*) FROM job_steps WHERE job_id = %s AND step_name = 'describe'",
+        (job.id,),
+    ).fetchone()
+    assert describes == (1,)
+
+
+def test_resume_counts_stored_describe_tokens_toward_the_cap(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    monkeypatch.setenv("MAX_JOB_TOKENS", "10")
+    pdf = figure_link_pdf_bytes()
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(conn, blobs, client_id=client.id, pdf_bytes=pdf, pipeline_version="pdf-remediate-v2")
+    claimed = claim(conn, worker_id="worker-a", limit=1)[0]
+    before, output, after = _first_pass_with_describe(pdf)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    source_sha = sha256_bytes(pdf)
+    output_sha = sha256_bytes(output)
+    out_key = artifact_key(job.id, 1)
+    blobs.put_new(out_key, output)
+    record_step(
+        conn,
+        job_id=job.id,
+        seq=0,
+        step_name="audit",
+        tool_version=TOOL_VERSION,
+        input_sha256=source_sha,
+        audit_json=before,
+    )
+    record_step(
+        conn,
+        job_id=job.id,
+        seq=1,
+        step_name="describe",
+        tool_version=TOOL_VERSION,
+        input_sha256=source_sha,
+        audit_json=DescribeResult(prompt_tokens=9, completion_tokens=5).as_json(),
+        prompt_tokens=9,
+        completion_tokens=5,
+        cost_micros=14,
+    )
+    record_step(
+        conn,
+        job_id=job.id,
+        seq=2,
+        step_name="fix",
+        tool_version=TOOL_VERSION,
+        input_sha256=source_sha,
+        output_sha256=output_sha,
+        output_blob_key=out_key,
+        audit_json={"path_used": "structure", "fixes": {}},
+    )
+    record_step(
+        conn,
+        job_id=job.id,
+        seq=3,
+        step_name="reaudit",
+        tool_version=TOOL_VERSION,
+        input_sha256=output_sha,
+        output_sha256=output_sha,
+        output_blob_key=out_key,
+        audit_json=after,
+    )
+    _expire_lease(conn, claimed.id)
+
+    def boom(pdf_path, inventory, **kwargs):
+        raise AssertionError("describe should not run after the token cap")
+
+    monkeypatch.setattr("remediation.pipeline.describe_pdf", boom)
+    process_available(conn, blobs, worker_id="worker-b")
+    row = conn.execute(
+        "SELECT status, failure_message FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row[0] == "needs_review"
+    assert "token cap" in (row[1] or "")
+    describes = conn.execute(
+        "SELECT count(*) FROM job_steps WHERE job_id = %s AND step_name = 'describe'",
+        (job.id,),
+    ).fetchone()
+    assert describes == (1,)
+
+
+def _first_pass_with_describe(pdf: bytes) -> tuple[dict, bytes, dict]:
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "source.pdf"
+        source.write_bytes(pdf)
+        result = run_pipeline(source, Path(tmp) / "work")
+        assert result.after is not None
+        assert result.output_bytes is not None
+        return result.before, result.output_bytes, result.after
+
+
 def test_worker_retries_when_describe_fails(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:

@@ -18,6 +18,10 @@ With no model key, the worker keeps the previous no-model metadata and tagging p
 | `ANTHROPIC_MODEL` | Optional. Default: `claude-sonnet-5-5`. |
 | `OPENAI_API_KEY` | Optional. Used when no Anthropic key is set. |
 | `OPENAI_MODEL` | Optional. Default: `gpt-4o-mini`. |
+| `MAX_FIX_PASSES` | Optional. Fix passes per job. Default: `3`. |
+| `MAX_JOB_TOKENS` | Optional. Prompt plus completion tokens per job. Default: `100000`. |
+| `MAX_JOB_COST_MICROS` | Optional. Cost budget per job, in micros. Default: `500000`. |
+| `COST_MICROS_PER_1K_TOKENS` | Optional. Budget rate used to fill `cost_micros`. Default: `1000`. This is not a live provider price. |
 
 The worker reads `.env` in the current directory and leaves variables that are already set. MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
 
