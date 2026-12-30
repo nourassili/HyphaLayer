@@ -131,6 +131,59 @@ def test_worker_records_describe_step_when_model_runs(
     assert steps[1][2] == 5
 
 
+def test_worker_records_a_fix_and_reaudit_for_each_pass(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    calls = {"n": 0}
+
+    def fake_describe(pdf_path, inventory, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return DescribeResult()
+        return DescribeResult(
+            alt_texts={"0": "A red square beside the agenda title."},
+            link_descriptions={"1_0": "City council meeting agenda"},
+            prompt_tokens=3,
+            completion_tokens=2,
+            model="fake",
+            provider="test",
+        )
+
+    monkeypatch.setattr("remediation.pipeline.describe_pdf", fake_describe)
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=figure_link_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT status, failure_category FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row == ("needs_review", "human_review")
+    steps = conn.execute(
+        "SELECT step_name FROM job_steps WHERE job_id = %s ORDER BY seq",
+        (job.id,),
+    ).fetchall()
+    assert [step[0] for step in steps] == [
+        "audit",
+        "describe",
+        "fix",
+        "reaudit",
+        "describe",
+        "fix",
+        "reaudit",
+    ]
+    first = blobs.get(artifact_key(job.id, 1))
+    second = blobs.get(artifact_key(job.id, 2))
+    assert first is not None and first.startswith(b"%PDF")
+    assert second is not None and second.startswith(b"%PDF")
+
+
 def test_worker_retries_when_describe_fails(
     conn: psycopg.Connection, blobs: BlobStore, monkeypatch
 ) -> None:

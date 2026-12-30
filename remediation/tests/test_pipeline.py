@@ -8,7 +8,7 @@ import pikepdf
 import pytest
 
 from remediation.describe import DescribeResult
-from remediation.pipeline import pdf_metadata_fix, run_pipeline
+from remediation.pipeline import fixable_checks, pdf_metadata_fix, run_pipeline
 from tests.pdf_fixtures import (
     blank_pdf_bytes,
     encrypted_pdf_bytes,
@@ -167,6 +167,84 @@ def test_blocked_pdfs_do_not_call_describe(tmp_path: Path) -> None:
     assert encrypted.blocked is True
     assert scanned.blocked is True
     assert called["n"] == 0
+
+
+def test_second_pass_fills_alt_text_the_first_describe_missed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"describe": 0, "metadata": 0}
+    original = pdf_metadata_fix.apply_fixes
+
+    def wrapped_fix(*args, **kwargs):
+        calls["metadata"] += 1
+        return original(*args, **kwargs)
+
+    def describe(pdf_path, inventory):
+        calls["describe"] += 1
+        if calls["describe"] == 1:
+            return DescribeResult()
+        return DescribeResult(
+            alt_texts={str(item.index): "A red square beside the agenda title." for item in inventory.figures},
+            link_descriptions={item.key: "City council meeting agenda" for item in inventory.links},
+        )
+
+    monkeypatch.setattr("remediation.pipeline.pdf_metadata_fix.apply_fixes", wrapped_fix)
+    result = run_pipeline(
+        _write(tmp_path, figure_link_pdf_bytes()),
+        tmp_path / "work",
+        describe_fn=describe,
+    )
+
+    assert calls["describe"] == 2
+    assert calls["metadata"] == 0
+    assert len(result.passes) == 2
+    assert result.passes[0].path_used == "structure"
+    assert result.passes[1].path_used == "pikepdf"
+    assert result.after is not None
+    assert result.after["all_checks"]["figure_alt_text"]["status"] == "pass"
+    assert result.output_bytes
+    out = tmp_path / "out.pdf"
+    out.write_bytes(result.output_bytes)
+    with pikepdf.Pdf.open(out) as pdf:
+        assert "A red square beside the agenda title." in _figure_alts(pdf)
+
+
+def test_clean_first_reaudit_does_not_run_a_second_fix(tmp_path: Path) -> None:
+    result = run_pipeline(_write(tmp_path, text_pdf_bytes()), tmp_path / "work")
+    assert result.after is not None
+    assert fixable_checks(result.after) == frozenset()
+    assert len(result.passes) == 1
+
+
+def test_second_pass_without_progress_keeps_the_last_pdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"describe": 0}
+
+    def describe(pdf_path, inventory):
+        calls["describe"] += 1
+        if calls["describe"] == 1:
+            return DescribeResult()
+        return DescribeResult(
+            alt_texts={str(item.index): "A red square beside the agenda title." for item in inventory.figures},
+        )
+
+    def copy_only(source: Path, output_path: Path, fixes: dict) -> None:
+        output_path.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr("remediation.pipeline._apply_pikepdf_followup", copy_only)
+    result = run_pipeline(
+        _write(tmp_path, figure_link_pdf_bytes()),
+        tmp_path / "work",
+        describe_fn=describe,
+    )
+
+    assert calls["describe"] == 2
+    assert len(result.passes) == 2
+    assert result.after is not None
+    assert "figure_alt_text" in fixable_checks(result.after)
+    assert result.output_bytes == result.passes[-1].output_bytes
+    assert result.after_sha256 == result.passes[-1].output_sha256
 
 
 def _figure_alts(pdf: pikepdf.Pdf) -> list[str]:

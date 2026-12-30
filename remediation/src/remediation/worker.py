@@ -99,55 +99,55 @@ def process_one(
         return "needs_review"
 
     seq = 1
-    if result.describe is not None:
+    for pass_number, item in enumerate(result.passes, start=1):
+        if item.describe is not None:
+            record_step(
+                conn,
+                job_id=job.id,
+                seq=seq,
+                step_name="describe",
+                tool_version=TOOL_VERSION,
+                input_sha256=item.input_sha256,
+                audit_json=item.describe.as_json(),
+                prompt_tokens=item.describe.prompt_tokens or None,
+                completion_tokens=item.describe.completion_tokens or None,
+            )
+            seq += 1
+        out_key = artifact_key(job.id, pass_number)
+        _store_artifact(blobs, out_key, item.output_bytes)
         record_step(
             conn,
             job_id=job.id,
             seq=seq,
-            step_name="describe",
+            step_name="fix",
             tool_version=TOOL_VERSION,
-            input_sha256=result.before_sha256,
-            audit_json=result.describe.as_json(),
-            prompt_tokens=result.describe.prompt_tokens or None,
-            completion_tokens=result.describe.completion_tokens or None,
+            input_sha256=item.input_sha256,
+            output_sha256=item.output_sha256,
+            output_blob_key=out_key,
+            audit_json={"path_used": item.path_used, "fixes": item.fixes},
         )
         seq += 1
-
-    assert result.output_bytes is not None
-    assert result.after is not None
-    assert result.after_sha256 is not None
-    out_key = artifact_key(job.id, 1)
-    _store_artifact(blobs, out_key, result.output_bytes)
-    record_step(
-        conn,
-        job_id=job.id,
-        seq=seq,
-        step_name="fix",
-        tool_version=TOOL_VERSION,
-        input_sha256=result.before_sha256,
-        output_sha256=result.after_sha256,
-        output_blob_key=out_key,
-        audit_json={"path_used": result.path_used, "fixes": result.fixes},
-    )
-    record_step(
-        conn,
-        job_id=job.id,
-        seq=seq + 1,
-        step_name="reaudit",
-        tool_version=TOOL_VERSION,
-        input_sha256=result.after_sha256,
-        output_sha256=result.after_sha256,
-        output_blob_key=out_key,
-        audit_json=result.after,
-        audit_diff=result.audit_diff,
-    )
+        record_step(
+            conn,
+            job_id=job.id,
+            seq=seq,
+            step_name="reaudit",
+            tool_version=TOOL_VERSION,
+            input_sha256=item.output_sha256,
+            output_sha256=item.output_sha256,
+            output_blob_key=out_key,
+            audit_json=item.after,
+            audit_diff=item.audit_diff,
+        )
+        seq += 1
     review_message = "Automated metadata and tagging finished. A person still needs to review the result."
-    if result.describe is not None:
+    described = next((item.describe for item in result.passes if item.describe is not None), None)
+    if described is not None:
         review_message = (
             "Automated descriptions, metadata, and tagging finished. "
             "A person still needs to review alt text, headings, and reading order."
         )
-        if result.describe.omitted_pages or result.describe.omitted_figures:
+        if described.omitted_pages or described.omitted_figures:
             review_message += " Some pages or figures were over the describe cap and still need a person."
     needs_review(
         conn,
