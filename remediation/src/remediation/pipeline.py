@@ -14,6 +14,7 @@ from pypdf import PdfReader
 from remediation.config import DEFAULT_MAX_FIX_PASSES, max_fix_passes
 from remediation.describe import DescribeResult, describe_pdf, resolve_model
 from remediation.inventory import build_inventory
+from remediation.trace import span
 
 TOOL_VERSION = "pdf-remediate-v2"
 MIN_TEXT_CHARS = 25
@@ -409,14 +410,17 @@ def _apply_pass(
     if not has_structure:
         if not pdf_structure_generator.PIKEPDF_AVAILABLE:
             raise _PassBlocked("pikepdf_missing", "pikepdf is not installed, so an untagged PDF cannot be tagged")
-        generated = pdf_structure_generator.generate_structure_tree(str(source), str(output_path), fixes=fixes)
+        with span("fix", path_used="structure"):
+            generated = pdf_structure_generator.generate_structure_tree(str(source), str(output_path), fixes=fixes)
         if generated.get("error"):
             raise _PassBlocked("tag_failed", str(generated["error"]))
         return output_path, "structure"
     if structure_output:
-        _apply_pikepdf_followup(source, output_path, fixes)
+        with span("fix", path_used="pikepdf"):
+            _apply_pikepdf_followup(source, output_path, fixes)
         return output_path, "pikepdf"
-    applied = pdf_metadata_fix.apply_fixes(str(source), fixes)
+    with span("fix", path_used="metadata"):
+        applied = pdf_metadata_fix.apply_fixes(str(source), fixes)
     return Path(applied["output"]), "metadata"
 
 
