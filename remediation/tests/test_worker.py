@@ -1,4 +1,4 @@
-"""The worker claims a job, writes an artifact, and stops at needs_review."""
+"""The worker claims a job, writes an artifact, and succeeds only when the rubric passes."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from remediation.blobs import BlobStore, artifact_key
 from remediation.claim import claim, fail_or_retry, needs_review
 from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import create_client, enqueue
+from remediation.pipeline import PipelinePass, PipelineResult, sha256_bytes
 from remediation.worker import process_available
 from tests.pdf_fixtures import blank_pdf_bytes, figure_link_pdf_bytes, text_pdf_bytes
 
@@ -182,6 +183,93 @@ def test_worker_records_a_fix_and_reaudit_for_each_pass(
     second = blobs.get(artifact_key(job.id, 2))
     assert first is not None and first.startswith(b"%PDF")
     assert second is not None and second.startswith(b"%PDF")
+
+
+def _passing_audit() -> dict:
+    return {
+        "all_checks": {
+            "structure_tree": {"status": "pass"},
+            "tagged_pdf": {"status": "pass"},
+            "language": {"status": "pass"},
+            "document_title": {"status": "pass"},
+            "display_doc_title": {"status": "pass"},
+            "pdfua_identifier": {"status": "pass"},
+            "font_embedding": {"status": "pass"},
+            "heading_hierarchy": {"status": "pass"},
+            "author": {"status": "warn"},
+            "subject": {"status": "warn"},
+        }
+    }
+
+
+def test_worker_succeeds_when_the_final_audit_passes(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    output = b"%PDF-1.4 accepted"
+    after = _passing_audit()
+    before = {"all_checks": {"structure_tree": {"status": "fail"}}}
+
+    def fake_pipeline(source_path, work_dir, **kwargs):
+        return PipelineResult(
+            blocked=False,
+            category=None,
+            message=None,
+            before=before,
+            after=after,
+            output_bytes=output,
+            path_used="structure",
+            before_sha256=sha256_bytes(source_path.read_bytes()),
+            after_sha256=sha256_bytes(output),
+            passes=[
+                PipelinePass(
+                    path_used="structure",
+                    fixes={"language": "en-US"},
+                    input_sha256=sha256_bytes(source_path.read_bytes()),
+                    output_sha256=sha256_bytes(output),
+                    output_bytes=output,
+                    before=before,
+                    after=after,
+                )
+            ],
+        )
+
+    monkeypatch.setattr("remediation.worker.run_pipeline", fake_pipeline)
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=text_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT status, failure_category FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row == ("succeeded", None)
+    assert claim(conn, worker_id="worker-b", limit=1) == []
+
+
+def test_worker_keeps_a_figure_pdf_without_alt_text_in_needs_review(
+    conn: psycopg.Connection, blobs: BlobStore
+) -> None:
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=figure_link_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT status, failure_category, failure_message FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row[0] == "needs_review"
+    assert row[1] == "human_review"
+    assert "figure_alt_text" in (row[2] or "")
 
 
 def test_worker_retries_when_describe_fails(

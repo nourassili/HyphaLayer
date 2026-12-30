@@ -1,4 +1,4 @@
-"""Claim remediation jobs, run the PDF pipeline, and stop at needs_review."""
+"""Claim remediation jobs, run the PDF pipeline, and succeed only when the rubric passes."""
 
 from __future__ import annotations
 
@@ -12,10 +12,12 @@ from uuid import UUID
 import psycopg
 
 from remediation.blobs import BlobExistsError, BlobStore, artifact_key
+from remediation.accept import accepts, failing_checks
 from remediation.claim import (
     DEFAULT_LEASE,
     LeaseLost,
     claim,
+    complete,
     fail_or_retry,
     heartbeat,
     needs_review,
@@ -140,15 +142,14 @@ def process_one(
             audit_diff=item.audit_diff,
         )
         seq += 1
-    review_message = "Automated metadata and tagging finished. A person still needs to review the result."
+    if accepts(result.after):
+        complete(conn, job_id=job.id, worker_id=worker_id)
+        return "succeeded"
+    failed = failing_checks(result.after)
+    review_message = "The final audit did not pass: " + ", ".join(failed) + "."
     described = next((item.describe for item in result.passes if item.describe is not None), None)
-    if described is not None:
-        review_message = (
-            "Automated descriptions, metadata, and tagging finished. "
-            "A person still needs to review alt text, headings, and reading order."
-        )
-        if described.omitted_pages or described.omitted_figures:
-            review_message += " Some pages or figures were over the describe cap and still need a person."
+    if described is not None and (described.omitted_pages or described.omitted_figures):
+        review_message += " Some pages or figures were over the describe cap and still need a person."
     needs_review(
         conn,
         job_id=job.id,
