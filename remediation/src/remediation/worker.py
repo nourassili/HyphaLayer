@@ -25,12 +25,19 @@ from remediation.claim import (
     needs_review,
     record_step,
 )
-from remediation.config import blob_root, database_url, load_env_file
+from remediation.config import (
+    blob_root,
+    cost_micros_for_tokens,
+    database_url,
+    load_env_file,
+    max_fix_passes,
+    max_job_cost_micros,
+    max_job_tokens,
+)
 from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import Job
 from remediation.migrate import migrate
 from remediation.pipeline import (
-    MAX_FIX_PASSES,
     TOOL_VERSION,
     _PassBlocked,
     _apply_pass,
@@ -172,6 +179,8 @@ def _run_job(
     current_sha = source_sha
     structure_output = False
     passes_done = 0
+    stop_reason: str | None = None
+    pass_limit = max_fix_passes()
 
     while True:
         steps = _load_steps(conn, job.id)
@@ -213,12 +222,25 @@ def _run_job(
             passes_done += 1
             next_remaining = fixable_checks(after)
             if passes_done > 1 and not next_remaining < remaining_before:
+                stop_reason = "the audit stopped improving"
                 break
-            if not next_remaining or passes_done >= MAX_FIX_PASSES:
+            if not next_remaining:
+                break
+            tokens_used, cost_used = _job_spend(_load_steps(conn, job.id))
+            at_cap = tokens_used >= max_job_tokens() or cost_used >= max_job_cost_micros()
+            last_pass_described = _describe_for(_load_steps(conn, job.id), str(fix_step["input_sha256"])) is not None
+            if at_cap and not last_pass_described:
+                stop_reason = "the token cap" if tokens_used >= max_job_tokens() else "the cost cap"
+                break
+            if stop_reason in {"the token cap", "the cost cap"} and not last_pass_described:
+                break
+            if passes_done >= pass_limit:
+                stop_reason = "the fix-pass cap"
                 break
             continue
 
-        if passes_done >= MAX_FIX_PASSES:
+        if passes_done >= pass_limit:
+            stop_reason = "the fix-pass cap"
             break
         remaining = fixable_checks(current_audit)
         if passes_done and not remaining:
@@ -229,6 +251,9 @@ def _run_job(
             else build_remaining_fixes(current_audit, current_path, remaining)
         )
         stored_describe = _describe_for(steps, current_sha)
+        tokens_used, cost_used = _job_spend(steps)
+        at_token_cap = tokens_used >= max_job_tokens()
+        at_cost_cap = cost_used >= max_job_cost_micros()
         if stored_describe is not None:
             described = DescribeResult.from_json(
                 stored_describe["audit_json"],
@@ -245,6 +270,19 @@ def _run_job(
                     fixes["title"] = described.title
             if described.subject and "subject" not in fixes:
                 fixes["subject"] = described.subject
+        elif at_token_cap or at_cost_cap:
+            stop_reason = "the token cap" if at_token_cap else "the cost cap"
+            described = _describe_missing(
+                current_path,
+                current_audit,
+                fixes,
+                known_alts=known_alts,
+                known_links=known_links,
+                describe_fn=None,
+                http_post=None,
+                on_batch=on_batch,
+                ask_model=False,
+            )
         else:
             described = _describe_missing(
                 current_path,
@@ -259,6 +297,7 @@ def _run_job(
                 or _needs_new_descriptions(current_audit, remaining, known_alts, known_links),
             )
             if described is not None:
+                tokens = described.prompt_tokens + described.completion_tokens
                 record_step(
                     conn,
                     job_id=job.id,
@@ -269,6 +308,7 @@ def _run_job(
                     audit_json=described.as_json(),
                     prompt_tokens=described.prompt_tokens or None,
                     completion_tokens=described.completion_tokens or None,
+                    cost_micros=cost_micros_for_tokens(tokens) or None,
                 )
                 described_results.append(described)
                 heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
@@ -322,6 +362,8 @@ def _run_job(
         return "succeeded"
     failed = failing_checks(current_audit)
     review_message = "The final audit did not pass: " + ", ".join(failed) + "."
+    if stop_reason:
+        review_message += " Stopped at " + stop_reason + "."
     described = next((item for item in described_results if item is not None), None)
     if described is not None and (described.omitted_pages or described.omitted_figures):
         review_message += " Some pages or figures were over the describe cap and still need a person."
@@ -382,7 +424,7 @@ def _load_steps(conn: psycopg.Connection, job_id: UUID) -> list[dict[str, Any]]:
         cur.execute(
             """
             SELECT seq, step_name, input_sha256, output_sha256, output_blob_key,
-                   audit_json, audit_diff, prompt_tokens, completion_tokens
+                   audit_json, audit_diff, prompt_tokens, completion_tokens, cost_micros
             FROM job_steps
             WHERE job_id = %s
             ORDER BY seq
@@ -411,6 +453,21 @@ def _reaudit_for(steps: list[dict[str, Any]], output_sha256: str) -> dict[str, A
         if step["step_name"] == "reaudit" and step["input_sha256"] == output_sha256:
             return step
     return None
+
+
+def _job_spend(steps: list[dict[str, Any]]) -> tuple[int, int]:
+    tokens = 0
+    cost = 0
+    for step in steps:
+        if step["step_name"] != "describe":
+            continue
+        step_tokens = int(step["prompt_tokens"] or 0) + int(step["completion_tokens"] or 0)
+        tokens += step_tokens
+        if step["cost_micros"] is not None:
+            cost += int(step["cost_micros"])
+        else:
+            cost += cost_micros_for_tokens(step_tokens)
+    return tokens, cost
 
 
 def _next_seq(steps: list[dict[str, Any]]) -> int:
