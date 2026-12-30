@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from remediation.inventory import Inventory, inventory_payload
 from remediation.render import render_pages
+from remediation.trace import set_attributes, span
 
 DEFAULT_MODEL = "gpt-4o-mini"
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
@@ -148,13 +149,26 @@ def describe_pdf(
             on_batch()
         batch_payload = _payload_for_pages(payload, batch)
         body = _request_body(call, batch, rendered, batch_payload)
-        try:
-            response = post(call.url, _headers(call), body)
-        except DescribeError:
-            raise
-        except Exception as exc:
-            raise DescribeError(str(exc).split("\n")[0]) from exc
-        parsed, prompt_tokens, completion_tokens = _parse_response(call, response)
+        with span(
+            "model",
+            provider=call.provider,
+            model=call.model,
+            batch_pages=len(batch),
+        ) as model_span:
+            try:
+                response = post(call.url, _headers(call), body)
+            except DescribeError:
+                raise
+            except Exception as exc:
+                raise DescribeError(str(exc).split("\n")[0]) from exc
+            parsed, prompt_tokens, completion_tokens = _parse_response(call, response)
+            set_attributes(
+                model_span,
+                {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                },
+            )
         result.prompt_tokens += prompt_tokens
         result.completion_tokens += completion_tokens
         _merge_parsed(result, parsed, allowed_figures, allowed_links, inventory.needs_title)

@@ -22,6 +22,7 @@ With no model key, the worker keeps the previous no-model metadata and tagging p
 | `MAX_JOB_TOKENS` | Optional. Prompt plus completion tokens per job. Default: `100000`. |
 | `MAX_JOB_COST_MICROS` | Optional. Cost budget per job, in micros. Default: `500000`. |
 | `COST_MICROS_PER_1K_TOKENS` | Optional. Budget rate used to fill `cost_micros`. Default: `1000`. This is not a live provider price. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional. When set, job, tool, and model spans are exported over OTLP. Page images and API keys are not attached to spans. |
 
 The worker reads `.env` in the current directory and leaves variables that are already set. MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
 

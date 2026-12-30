@@ -39,6 +39,7 @@ from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import Job
 from remediation.failures import classify_failure
 from remediation.migrate import migrate
+from remediation.trace import configure_tracing, span
 from remediation.pipeline import (
     TOOL_VERSION,
     _PassBlocked,
@@ -65,6 +66,24 @@ def process_one(
     worker_id: str,
 ) -> str:
     """Run one leased job. Returns the status the job was left in."""
+    configure_tracing()
+    with span(
+        "job",
+        job_id=str(job.id),
+        client_id=str(job.client_id),
+        document_id=str(job.document_id),
+        pipeline_version=job.pipeline_version,
+    ):
+        return _process_one(conn, blobs, job, worker_id=worker_id)
+
+
+def _process_one(
+    conn: psycopg.Connection,
+    blobs: BlobStore,
+    job: Job,
+    *,
+    worker_id: str,
+) -> str:
     heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
     blob_key = _document_blob_key(conn, job.document_id)
     source = blobs.get(blob_key)
@@ -126,11 +145,13 @@ def _run_job(
         blocked = _blocked_reason(source_path)
         if blocked:
             try:
-                before = pdf_accessibility_audit.audit_pdf(str(source_path))
+                with span("audit"):
+                    before = pdf_accessibility_audit.audit_pdf(str(source_path))
             except Exception as exc:
                 before = {"file": str(source_path), "error": str(exc).split("\n")[0], "page_count": 0}
         else:
-            before = pdf_accessibility_audit.audit_pdf(str(source_path))
+            with span("audit"):
+                before = pdf_accessibility_audit.audit_pdf(str(source_path))
             if "error" in before:
                 blocked = ("unreadable", str(before.get("error") or "the PDF could not be audited"))
         record_step(
@@ -202,7 +223,8 @@ def _run_job(
                 structure_output = True
             reaudit = _reaudit_for(steps, str(fix_step["output_sha256"]))
             if reaudit is None:
-                after = _audit_or_raise(current_path)
+                with span("reaudit"):
+                    after = _audit_or_raise(current_path)
                 record_step(
                     conn,
                     job_id=job.id,
@@ -289,18 +311,19 @@ def _run_job(
                 ask_model=False,
             )
         else:
-            described = _describe_missing(
-                current_path,
-                current_audit,
-                fixes,
-                known_alts=known_alts,
-                known_links=known_links,
-                describe_fn=None,
-                http_post=None,
-                on_batch=on_batch,
-                ask_model=not passes_done
-                or _needs_new_descriptions(current_audit, remaining, known_alts, known_links),
-            )
+            with span("describe"):
+                described = _describe_missing(
+                    current_path,
+                    current_audit,
+                    fixes,
+                    known_alts=known_alts,
+                    known_links=known_links,
+                    describe_fn=None,
+                    http_post=None,
+                    on_batch=on_batch,
+                    ask_model=not passes_done
+                    or _needs_new_descriptions(current_audit, remaining, known_alts, known_links),
+                )
             if described is not None:
                 tokens = described.prompt_tokens + described.completion_tokens
                 record_step(
@@ -322,13 +345,14 @@ def _run_job(
         if passes_done and not _has_followup_fix(fixes, remaining):
             break
         try:
-            output_path, path_used = _apply_pass(
-                current_path,
-                work / f"pass-{passes_done + 1}.pdf",
-                fixes,
-                has_structure=bool(current_audit.get("structure", {}).get("has_structure_tree")),
-                structure_output=structure_output,
-            )
+            with span("fix"):
+                output_path, path_used = _apply_pass(
+                    current_path,
+                    work / f"pass-{passes_done + 1}.pdf",
+                    fixes,
+                    has_structure=bool(current_audit.get("structure", {}).get("has_structure_tree")),
+                    structure_output=structure_output,
+                )
         except _PassBlocked as blocked_pass:
             if passes_done:
                 break
@@ -413,6 +437,7 @@ def run_worker(
     once: bool = False,
 ) -> None:
     load_env_file()
+    configure_tracing()
     url = database_url()
     blobs = BlobStore(blob_root())
     blobs.root.mkdir(parents=True, exist_ok=True)
