@@ -36,6 +36,7 @@ from remediation.config import (
 )
 from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import Job
+from remediation.failures import classify_failure
 from remediation.migrate import migrate
 from remediation.pipeline import (
     TOOL_VERSION,
@@ -361,7 +362,10 @@ def _run_job(
         complete(conn, job_id=job.id, worker_id=worker_id)
         return "succeeded"
     failed = failing_checks(current_audit)
+    category, matched = classify_failure(current_audit, stop_reason)
     review_message = "The final audit did not pass: " + ", ".join(failed) + "."
+    if matched:
+        review_message = "Categories: " + ", ".join(matched) + ". " + review_message
     if stop_reason:
         review_message += " Stopped at " + stop_reason + "."
     described = next((item for item in described_results if item is not None), None)
@@ -371,7 +375,7 @@ def _run_job(
         conn,
         job_id=job.id,
         worker_id=worker_id,
-        category="human_review",
+        category=category,
         message=review_message,
     )
     return "needs_review"
