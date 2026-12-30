@@ -11,12 +11,13 @@ from typing import Any, Callable
 
 from pypdf import PdfReader
 
+from remediation.config import DEFAULT_MAX_FIX_PASSES, max_fix_passes
 from remediation.describe import DescribeResult, describe_pdf, resolve_model
 from remediation.inventory import build_inventory
 
 TOOL_VERSION = "pdf-remediate-v2"
 MIN_TEXT_CHARS = 25
-MAX_FIX_PASSES = 3
+MAX_FIX_PASSES = DEFAULT_MAX_FIX_PASSES
 FIXABLE_CHECKS = frozenset(
     {
         "structure_tree",
@@ -140,7 +141,7 @@ def run_pipeline(
     current_sha = before_sha
     structure_output = False
 
-    while len(passes) < MAX_FIX_PASSES:
+    while len(passes) < max_fix_passes():
         remaining = fixable_checks(current_audit)
         if passes and not remaining:
             break
