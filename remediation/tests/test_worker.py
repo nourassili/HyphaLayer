@@ -256,7 +256,7 @@ def test_worker_keeps_a_figure_pdf_without_alt_text_in_needs_review(
         (job.id,),
     ).fetchone()
     assert row[0] == "needs_review"
-    assert row[1] == "human_review"
+    assert row[1] == "missing_alt_text"
     assert "figure_alt_text" in (row[2] or "")
 
 
@@ -539,8 +539,9 @@ def test_token_cap_skips_a_later_describe(
     ).fetchone()
     assert calls["n"] == 1
     assert row[0] == "needs_review"
-    assert row[1] == "human_review"
+    assert row[1] == "missing_alt_text"
     assert "token cap" in (row[2] or "")
+    assert "loop_not_converging" in (row[2] or "")
     describes = conn.execute(
         "SELECT count(*) FROM job_steps WHERE job_id = %s AND step_name = 'describe'",
         (job.id,),
