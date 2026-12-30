@@ -240,6 +240,9 @@ def record_step(
     output_blob_key: str | None = None,
     audit_json: dict[str, Any] | None = None,
     audit_diff: dict[str, Any] | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    cost_micros: int | None = None,
 ) -> None:
     """Write one job_steps row. A retry with the same input is left as it is."""
     if seq < 0:
@@ -249,9 +252,10 @@ def record_step(
             """
             INSERT INTO job_steps (
                 job_id, seq, step_name, tool_version, input_sha256,
-                output_sha256, output_blob_key, audit_json, audit_diff
+                output_sha256, output_blob_key, audit_json, audit_diff,
+                prompt_tokens, completion_tokens, cost_micros
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (job_id, step_name, input_sha256, tool_version) DO NOTHING
             """,
             (
@@ -264,6 +268,9 @@ def record_step(
                 output_blob_key,
                 Json(audit_json) if audit_json is not None else None,
                 Json(audit_diff) if audit_diff is not None else None,
+                prompt_tokens,
+                completion_tokens,
+                cost_micros,
             ),
         )
         conn.execute(

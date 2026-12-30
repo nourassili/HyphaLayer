@@ -1,4 +1,4 @@
-"""Claim remediation jobs, run the no-model PDF pipeline, and stop at needs_review."""
+"""Claim remediation jobs, run the PDF pipeline, and stop at needs_review."""
 
 from __future__ import annotations
 
@@ -21,7 +21,8 @@ from remediation.claim import (
     needs_review,
     record_step,
 )
-from remediation.config import blob_root, database_url
+from remediation.config import blob_root, database_url, load_env_file
+from remediation.describe import DescribeError
 from remediation.enqueue import Job
 from remediation.migrate import migrate
 from remediation.pipeline import TOOL_VERSION, run_pipeline
@@ -50,12 +51,23 @@ def process_one(
         )
         return "needs_review"
 
+    def _beat() -> None:
+        heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
+
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         source_path = work / "source.pdf"
         source_path.write_bytes(source)
         try:
-            result = run_pipeline(source_path, work / "work")
+            result = run_pipeline(source_path, work / "work", on_batch=_beat)
+        except DescribeError as exc:
+            return fail_or_retry(
+                conn,
+                job_id=job.id,
+                worker_id=worker_id,
+                category="describe_error",
+                message=str(exc).split("\n")[0],
+            )
         except Exception as exc:
             return fail_or_retry(
                 conn,
@@ -86,6 +98,21 @@ def process_one(
         )
         return "needs_review"
 
+    seq = 1
+    if result.describe is not None:
+        record_step(
+            conn,
+            job_id=job.id,
+            seq=seq,
+            step_name="describe",
+            tool_version=TOOL_VERSION,
+            input_sha256=result.before_sha256,
+            audit_json=result.describe.as_json(),
+            prompt_tokens=result.describe.prompt_tokens or None,
+            completion_tokens=result.describe.completion_tokens or None,
+        )
+        seq += 1
+
     assert result.output_bytes is not None
     assert result.after is not None
     assert result.after_sha256 is not None
@@ -94,7 +121,7 @@ def process_one(
     record_step(
         conn,
         job_id=job.id,
-        seq=1,
+        seq=seq,
         step_name="fix",
         tool_version=TOOL_VERSION,
         input_sha256=result.before_sha256,
@@ -105,7 +132,7 @@ def process_one(
     record_step(
         conn,
         job_id=job.id,
-        seq=2,
+        seq=seq + 1,
         step_name="reaudit",
         tool_version=TOOL_VERSION,
         input_sha256=result.after_sha256,
@@ -114,12 +141,20 @@ def process_one(
         audit_json=result.after,
         audit_diff=result.audit_diff,
     )
+    review_message = "Automated metadata and tagging finished. A person still needs to review the result."
+    if result.describe is not None:
+        review_message = (
+            "Automated descriptions, metadata, and tagging finished. "
+            "A person still needs to review alt text, headings, and reading order."
+        )
+        if result.describe.omitted_pages or result.describe.omitted_figures:
+            review_message += " Some pages or figures were over the describe cap and still need a person."
     needs_review(
         conn,
         job_id=job.id,
         worker_id=worker_id,
         category="human_review",
-        message="Automated metadata and tagging finished. A person still needs to review the result.",
+        message=review_message,
     )
     return "needs_review"
 
@@ -148,6 +183,7 @@ def run_worker(
     interval_s: float = 5.0,
     once: bool = False,
 ) -> None:
+    load_env_file()
     url = database_url()
     blobs = BlobStore(blob_root())
     blobs.root.mkdir(parents=True, exist_ok=True)
@@ -190,6 +226,7 @@ def _store_artifact(blobs: BlobStore, key: str, data: bytes) -> None:
 
 
 def main() -> None:
+    load_env_file()
     parser = argparse.ArgumentParser(description="Run the PDF remediation worker.")
     parser.add_argument("--once", action="store_true", help="Claim due jobs once and exit.")
     parser.add_argument("--interval", type=float, default=5.0, help="Seconds between queue polls.")

@@ -2,7 +2,9 @@
 
 Postgres schema, idempotent enqueue, and a worker that remediates PDFs marked `fix`. Submitting the same bytes again for the same client and pipeline version returns the existing job and does not write a second copy of the file.
 
-The worker audits the PDF, applies metadata and tagging without a model, re-audits the output, and leaves the job in `needs_review`. Alt text, link descriptions, OCR, and publishing are out of this slice.
+The worker audits the PDF, applies metadata and tagging, re-audits the output, and leaves the job in `needs_review`. When `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set, it also renders pages and asks a vision model for alt text and link descriptions. Page images are sent to the configured provider. Original PDFs are kept. OCR and publishing are out of this slice.
+
+With no model key, the worker keeps the previous no-model metadata and tagging path.
 
 ## Environment
 
@@ -11,8 +13,13 @@ The worker audits the PDF, applies metadata and tagging without a model, re-audi
 | `DATABASE_URL` | Postgres 16. Required. |
 | `BLOB_ROOT` | Folder for source PDFs and output artifacts. Default: `./blobs` next to this package. |
 | `WORKER_ID` | Name this worker uses when it claims a job. Default: `worker-1`. |
+| `ANTHROPIC_API_KEY` | Optional. Used first for vision alt text and link descriptions. |
+| `ANTHROPIC_BASE_URL` | Optional Anthropic messages URL, including Azure. |
+| `ANTHROPIC_MODEL` | Optional. Default: `claude-sonnet-5-5`. |
+| `OPENAI_API_KEY` | Optional. Used when no Anthropic key is set. |
+| `OPENAI_MODEL` | Optional. Default: `gpt-4o-mini`. |
 
-MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
+The worker reads `.env` in the current directory and leaves variables that are already set. MyceliaCheck's scanner reads the same `DATABASE_URL`. When a clerk marks a stored PDF `fix`, the scanner enqueues it here.
 
 ## Run
 
@@ -29,7 +36,7 @@ python -m remediation.worker
 
 ## Tests
 
-Tests need Postgres 16. They create and drop a database per test, so the role in `DATABASE_URL` must be allowed to create databases. The database named in the URL only has to exist.
+Tests need Postgres 16. They create and drop a database per test, so the role in `DATABASE_URL` must be allowed to create databases. The database named in the URL only has to exist. Tests clear model keys so they do not call a live API.
 
 ```bash
 docker run --rm --name remediation-pg \

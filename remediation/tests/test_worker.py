@@ -6,9 +6,10 @@ import psycopg
 
 from remediation.blobs import BlobStore, artifact_key
 from remediation.claim import claim, fail_or_retry, needs_review
+from remediation.describe import DescribeError, DescribeResult
 from remediation.enqueue import create_client, enqueue
 from remediation.worker import process_available
-from tests.pdf_fixtures import blank_pdf_bytes, text_pdf_bytes
+from tests.pdf_fixtures import blank_pdf_bytes, figure_link_pdf_bytes, text_pdf_bytes
 
 
 def test_worker_fixes_a_text_pdf_and_marks_needs_review(conn: psycopg.Connection, blobs: BlobStore) -> None:
@@ -18,7 +19,7 @@ def test_worker_fixes_a_text_pdf_and_marks_needs_review(conn: psycopg.Connection
         blobs,
         client_id=client.id,
         pdf_bytes=text_pdf_bytes(),
-        pipeline_version="pdf-remediate-v1",
+        pipeline_version="pdf-remediate-v2",
     )
 
     assert process_available(conn, blobs, worker_id="worker-a") == 1
@@ -47,7 +48,7 @@ def test_worker_sends_a_scan_to_needs_review_without_an_artifact(
         blobs,
         client_id=client.id,
         pdf_bytes=blank_pdf_bytes(),
-        pipeline_version="pdf-remediate-v1",
+        pipeline_version="pdf-remediate-v2",
     )
 
     process_available(conn, blobs, worker_id="worker-a")
@@ -68,8 +69,8 @@ def test_worker_sends_a_scan_to_needs_review_without_an_artifact(
 def test_enqueue_twice_is_one_job(conn: psycopg.Connection, blobs: BlobStore) -> None:
     client = create_client(conn, name="myceliacheck")
     pdf = text_pdf_bytes()
-    first = enqueue(conn, blobs, client_id=client.id, pdf_bytes=pdf, pipeline_version="pdf-remediate-v1")
-    second = enqueue(conn, blobs, client_id=client.id, pdf_bytes=pdf, pipeline_version="pdf-remediate-v1")
+    first = enqueue(conn, blobs, client_id=client.id, pdf_bytes=pdf, pipeline_version="pdf-remediate-v2")
+    second = enqueue(conn, blobs, client_id=client.id, pdf_bytes=pdf, pipeline_version="pdf-remediate-v2")
     assert first.id == second.id
 
 
@@ -88,3 +89,69 @@ def test_needs_review_and_retry_clear_the_lease(conn: psycopg.Connection, blobs:
     assert review == ("needs_review", None)
     assert status == "retry_wait"
     assert retry == ("retry_wait", 1, None)
+
+
+def test_worker_records_describe_step_when_model_runs(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    def fake_describe(pdf_path, inventory, **kwargs):
+        return DescribeResult(
+            alt_texts={"0": "A red square beside the agenda title."},
+            link_descriptions={"1_0": "City council meeting agenda"},
+            title="City council meeting agenda",
+            prompt_tokens=9,
+            completion_tokens=5,
+            model="fake",
+            provider="test",
+        )
+
+    monkeypatch.setattr("remediation.pipeline.describe_pdf", fake_describe)
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=figure_link_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT status, failure_category FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row == ("needs_review", "human_review")
+    steps = conn.execute(
+        "SELECT step_name, prompt_tokens, completion_tokens FROM job_steps WHERE job_id = %s ORDER BY seq",
+        (job.id,),
+    ).fetchall()
+    assert [step[0] for step in steps] == ["audit", "describe", "fix", "reaudit"]
+    assert steps[1][1] == 9
+    assert steps[1][2] == 5
+
+
+def test_worker_retries_when_describe_fails(
+    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    def boom(pdf_path, inventory, **kwargs):
+        raise DescribeError("model request failed: HTTP 500")
+
+    monkeypatch.setattr("remediation.pipeline.describe_pdf", boom)
+    client = create_client(conn, name="myceliacheck")
+    job = enqueue(
+        conn,
+        blobs,
+        client_id=client.id,
+        pdf_bytes=figure_link_pdf_bytes(),
+        pipeline_version="pdf-remediate-v2",
+    )
+    process_available(conn, blobs, worker_id="worker-a")
+    row = conn.execute(
+        "SELECT status, failure_category, attempt FROM jobs WHERE id = %s",
+        (job.id,),
+    ).fetchone()
+    assert row == ("retry_wait", "describe_error", 1)
+    assert blobs.get(artifact_key(job.id, 1)) is None

@@ -8,6 +8,8 @@ dependencies = [
   "pypdf>=4",
   "pikepdf>=8",
   "cryptography>=3.1",
+  "pypdfium2>=4",
+  "Pillow>=9",
 ]
 
 [project.optional-dependencies]
