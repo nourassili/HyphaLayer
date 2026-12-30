@@ -270,6 +270,52 @@ test("worker attaches use and an action when foundOn marks a service page", asyn
   assert.match(rec.nextStep ?? "", /untagged|needed/i);
 });
 
+test("marking a stored PDF fix enqueues it once, and archive does not", async () => {
+  const storage = new MemoryStorage();
+  const calls: number[] = [];
+  const fetchOne = await fakeFetch();
+  const server = createApp({
+    writeCode: "secret",
+    storage,
+    openFetcher: async () => ({ fetchOne, close: async () => {} }),
+    enqueueFix: async (bytes) => {
+      calls.push(bytes.length);
+      return "11111111-1111-1111-1111-111111111111";
+    },
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const login = await fetch(`${base}/api/auth`, { method: "POST", body: JSON.stringify({ code: "secret" }) });
+    const h = { Cookie: login.headers.get("set-cookie")!.split(";")[0], "Content-Type": "application/json" };
+    await fetch(`${base}/api/documents/batch`, { method: "POST", headers: h, body: JSON.stringify({ urls: [A] }) });
+    await processQueue(storage);
+    const id = (await listRecords(storage))[0].id;
+
+    const archived = await fetch(`${base}/api/documents/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ decision: "archive" }) });
+    assert.equal(archived.status, 200);
+    assert.equal(calls.length, 0);
+    assert.equal((await readRecord(storage, id))?.jobId, undefined);
+
+    const first = await fetch(`${base}/api/documents/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ decision: "fix" }) });
+    const firstBody = (await first.json()) as { data: { decision: string; jobId?: string } };
+    assert.equal(first.status, 200);
+    assert.equal(firstBody.data.decision, "fix");
+    assert.equal(firstBody.data.jobId, "11111111-1111-1111-1111-111111111111");
+    assert.equal(calls.length, 1);
+
+    const second = await fetch(`${base}/api/documents/${id}`, { method: "PATCH", headers: h, body: JSON.stringify({ decision: "fix" }) });
+    const secondBody = (await second.json()) as { data: { jobId?: string } };
+    assert.equal(secondBody.data.jobId, "11111111-1111-1111-1111-111111111111");
+    assert.equal(calls.length, 2);
+
+    const detail = (await (await fetch(`${base}/api/documents/${id}`, { headers: h })).json()) as { data: { jobId?: string } };
+    assert.equal(detail.data.jobId, "11111111-1111-1111-1111-111111111111");
+  } finally {
+    server.close();
+  }
+});
+
 test("document endpoints reject bad input, need sign-in, and say when storage is off", async () => {
   await withApp(new MemoryStorage(), async (base, cookie) => {
     assert.equal((await fetch(`${base}/api/documents`)).status, 401);

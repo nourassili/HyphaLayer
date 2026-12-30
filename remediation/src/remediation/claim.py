@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 from uuid import UUID
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Json
 
 from remediation.enqueue import Job, job_from_row
 
 DEFAULT_LEASE = timedelta(minutes=5)
+MAX_ATTEMPTS = 3
+RETRY_DELAY = timedelta(minutes=1)
 
 _CLAIM = """
 WITH picked AS (
     SELECT id FROM jobs
     WHERE next_run_at <= now()
       AND (
-        status = 'queued'
+        status IN ('queued', 'retry_wait')
         OR (status = 'leased' AND lease_until <= now())
       )
     ORDER BY next_run_at, id
@@ -60,6 +64,45 @@ SET status = 'queued',
     lease_until = NULL,
     leased_by = NULL,
     next_run_at = now(),
+    updated_at = now()
+WHERE id = %s AND status = 'leased' AND leased_by = %s
+RETURNING id
+"""
+
+_NEEDS_REVIEW = """
+UPDATE jobs
+SET status = 'needs_review',
+    lease_until = NULL,
+    leased_by = NULL,
+    failure_category = %s,
+    failure_message = %s,
+    updated_at = now()
+WHERE id = %s AND status = 'leased' AND leased_by = %s
+RETURNING id
+"""
+
+_RETRY = """
+UPDATE jobs
+SET status = 'retry_wait',
+    lease_until = NULL,
+    leased_by = NULL,
+    attempt = attempt + 1,
+    next_run_at = now() + %s,
+    failure_category = %s,
+    failure_message = %s,
+    updated_at = now()
+WHERE id = %s AND status = 'leased' AND leased_by = %s
+RETURNING id, attempt
+"""
+
+_DEAD = """
+UPDATE jobs
+SET status = 'dead',
+    lease_until = NULL,
+    leased_by = NULL,
+    attempt = attempt + 1,
+    failure_category = %s,
+    failure_message = %s,
     updated_at = now()
 WHERE id = %s AND status = 'leased' AND leased_by = %s
 RETURNING id
@@ -128,6 +171,110 @@ def complete(conn: psycopg.Connection, *, job_id: UUID, worker_id: str) -> None:
 def release(conn: psycopg.Connection, *, job_id: UUID, worker_id: str) -> None:
     """Put the job back on the queue so another worker can claim it immediately."""
     _finish(conn, _RELEASE, job_id=job_id, worker_id=worker_id)
+
+
+def needs_review(
+    conn: psycopg.Connection,
+    *,
+    job_id: UUID,
+    worker_id: str,
+    category: str,
+    message: str,
+) -> None:
+    """Stop the job for a person. The lease is cleared."""
+    worker = _worker(worker_id)
+    with conn.transaction():
+        row = conn.execute(
+            _NEEDS_REVIEW,
+            (category, message, job_id, worker),
+        ).fetchone()
+    if row is None:
+        raise LeaseLost(job_id)
+
+
+def fail_or_retry(
+    conn: psycopg.Connection,
+    *,
+    job_id: UUID,
+    worker_id: str,
+    category: str,
+    message: str,
+    max_attempts: int = MAX_ATTEMPTS,
+    retry_delay: timedelta = RETRY_DELAY,
+) -> str:
+    """Retry a failed job, or mark it dead after too many attempts. Returns the new status."""
+    worker = _worker(worker_id)
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be at least 1")
+    with conn.transaction():
+        current = conn.execute(
+            "SELECT attempt FROM jobs WHERE id = %s AND status = 'leased' AND leased_by = %s",
+            (job_id, worker),
+        ).fetchone()
+        if current is None:
+            raise LeaseLost(job_id)
+        next_attempt = int(current[0]) + 1
+        if next_attempt >= max_attempts:
+            row = conn.execute(_DEAD, (category, message, job_id, worker)).fetchone()
+            status = "dead"
+        else:
+            row = conn.execute(
+                _RETRY,
+                (retry_delay, category, message, job_id, worker),
+            ).fetchone()
+            status = "retry_wait"
+    if row is None:
+        raise LeaseLost(job_id)
+    return status
+
+
+def record_step(
+    conn: psycopg.Connection,
+    *,
+    job_id: UUID,
+    seq: int,
+    step_name: str,
+    tool_version: str,
+    input_sha256: str,
+    output_sha256: str | None = None,
+    output_blob_key: str | None = None,
+    audit_json: dict[str, Any] | None = None,
+    audit_diff: dict[str, Any] | None = None,
+) -> None:
+    """Write one job_steps row. A retry with the same input is left as it is."""
+    if seq < 0:
+        raise ValueError("seq must be zero or greater")
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO job_steps (
+                job_id, seq, step_name, tool_version, input_sha256,
+                output_sha256, output_blob_key, audit_json, audit_diff
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (job_id, step_name, input_sha256, tool_version) DO NOTHING
+            """,
+            (
+                job_id,
+                seq,
+                step_name,
+                tool_version,
+                input_sha256,
+                output_sha256,
+                output_blob_key,
+                Json(audit_json) if audit_json is not None else None,
+                Json(audit_diff) if audit_diff is not None else None,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE jobs
+            SET last_step = GREATEST(last_step, %s),
+                updated_at = now()
+            WHERE id = %s
+            """,
+            (seq, job_id),
+        )
 
 
 def _finish(conn: psycopg.Connection, statement: str, *, job_id: UUID, worker_id: str) -> None:
