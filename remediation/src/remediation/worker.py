@@ -42,6 +42,8 @@ from remediation.describe import DescribeError, DescribeResult, resolve_model
 from remediation.enqueue import Job
 from remediation.failures import classify_failure
 from remediation.migrate import migrate
+from remediation import ocr as ocr_mod
+from remediation.ocr import OcrResult
 from remediation.trace import configure_tracing, span
 from remediation.pipeline import (
     TOOL_VERSION,
@@ -55,6 +57,7 @@ from remediation.pipeline import (
     build_fixes,
     build_remaining_fixes,
     fixable_checks,
+    needs_ocr,
     pdf_accessibility_audit,
     sha256_bytes,
 )
@@ -175,7 +178,7 @@ def _run_job(
         if blocked is None and "error" in before:
             blocked = ("unreadable", str(before.get("error") or "the PDF could not be audited"))
 
-    if blocked:
+    if blocked and not (blocked[0] == "scanned" and resolve_model() is not None):
         needs_review(
             conn,
             job_id=job.id,
@@ -475,6 +478,7 @@ def _run_agent_job(
     illegal_streak = 0
     last_refusal: str | None = None
     stop_reason: str | None = None
+    ocr_omitted = False
     pass_limit = max_fix_passes()
     step_limit = max_agent_steps()
 
@@ -497,7 +501,7 @@ def _run_agent_job(
             pending_action = None
             tools_used.append("describe")
             continue
-        if name == "fix":
+        if name in {"fix", "ocr"}:
             pending_action = None
             artifact = blobs.get(str(step["output_blob_key"])) if step["output_blob_key"] else None
             if artifact is None:
@@ -506,10 +510,12 @@ def _run_agent_job(
             current_path.write_bytes(artifact)
             current_sha = str(step["output_sha256"])
             path_used = str(payload.get("path_used") or "")
-            tool_name = str(payload.get("tool") or "")
+            tool_name = str(payload.get("tool") or name)
             if path_used == "structure" or tool_name == "generate_structure":
                 structure_output = True
-            tools_used.append(tool_name or "fix")
+            if name == "ocr" and payload.get("omitted_pages"):
+                ocr_omitted = True
+            tools_used.append(tool_name or name)
             passes_done += 1
             needs_reaudit = True
             continue
@@ -569,10 +575,12 @@ def _run_agent_job(
                 break
             else:
                 has_structure = bool(current_audit.get("structure", {}).get("has_structure_tree"))
+                scan_needs_ocr = needs_ocr(current_path)
                 allowed = allowed_tools(
                     has_structure=has_structure,
                     structure_output=structure_output,
                     needs_reaudit=needs_reaudit,
+                    needs_ocr=scan_needs_ocr,
                 )
                 obs = observation(
                     audit_summary=pdf_accessibility_audit.summarize_audit(current_audit),
@@ -584,6 +592,7 @@ def _run_agent_job(
                     needs_reaudit=needs_reaudit,
                     last_refusal=last_refusal,
                     fixable=sorted(fixable_checks(current_audit)),
+                    needs_ocr=scan_needs_ocr,
                 )
                 decided = agent_mod.decide(obs)
                 tokens = decided.prompt_tokens + decided.completion_tokens
@@ -593,6 +602,7 @@ def _run_agent_job(
                     has_structure=has_structure,
                     structure_output=structure_output,
                     needs_reaudit=needs_reaudit,
+                    needs_ocr=scan_needs_ocr,
                 )
                 decide_turn = sum(1 for step in steps if step["step_name"] == "decide")
                 record_step(
@@ -654,6 +664,90 @@ def _run_agent_job(
             current_audit = after
             needs_reaudit = False
             tools_used.append("reaudit")
+            if ocr_omitted:
+                stop_reason = "OCR pages over the render cap"
+                break
+            if "ocr" in tools_used and needs_ocr(current_path):
+                needs_review(
+                    conn,
+                    job_id=job.id,
+                    worker_id=worker_id,
+                    category="scanned",
+                    message="OCR did not recover enough extractable text",
+                )
+                return "needs_review"
+            continue
+        if action == "ocr":
+            tokens_used, cost_used = _job_spend(_load_steps(conn, job.id))
+            if tokens_used >= max_job_tokens() or cost_used >= max_job_cost_micros():
+                stop_reason = "the token cap" if tokens_used >= max_job_tokens() else "the cost cap"
+                break
+            stored_ocr = _ocr_for(_load_steps(conn, job.id), current_sha)
+            if stored_ocr is not None:
+                payload = stored_ocr["audit_json"] or {}
+                ocr_result = OcrResult(
+                    page_texts={int(key): str(value) for key, value in (payload.get("page_texts") or {}).items()},
+                    omitted_pages=list(payload.get("omitted_pages") or []),
+                    prompt_tokens=int(stored_ocr["prompt_tokens"] or 0),
+                    completion_tokens=int(stored_ocr["completion_tokens"] or 0),
+                )
+                output_path = work / f"pass-{passes_done + 1}.pdf"
+                if stored_ocr.get("output_blob_key"):
+                    artifact = blobs.get(str(stored_ocr["output_blob_key"]))
+                    if artifact is None:
+                        raise RuntimeError("OCR artifact is missing")
+                    output_path.write_bytes(artifact)
+                else:
+                    ocr_mod.write_text_layer(current_path, output_path, ocr_result.page_texts)
+            else:
+                with span("ocr"):
+                    ocr_result = ocr_mod.ocr_pdf(current_path, on_batch=on_batch)
+                output_path = work / f"pass-{passes_done + 1}.pdf"
+                ocr_mod.write_text_layer(current_path, output_path, ocr_result.page_texts)
+                output_bytes = output_path.read_bytes()
+                output_sha = sha256_bytes(output_bytes)
+                out_key = artifact_key(job.id, passes_done + 1)
+                _store_artifact(blobs, out_key, output_bytes)
+                tokens = ocr_result.prompt_tokens + ocr_result.completion_tokens
+                record_step(
+                    conn,
+                    job_id=job.id,
+                    seq=_next_seq(_load_steps(conn, job.id)),
+                    step_name="ocr",
+                    tool_version=TOOL_VERSION,
+                    input_sha256=current_sha,
+                    output_sha256=output_sha,
+                    output_blob_key=out_key,
+                    audit_json={
+                        "tool": "ocr",
+                        "page_texts": {str(page): text for page, text in ocr_result.page_texts.items()},
+                        "omitted_pages": ocr_result.omitted_pages,
+                        "model": ocr_result.model,
+                        "provider": ocr_result.provider,
+                    },
+                    prompt_tokens=ocr_result.prompt_tokens or None,
+                    completion_tokens=ocr_result.completion_tokens or None,
+                    cost_micros=cost_micros_for_tokens(tokens) or None,
+                )
+                record_success(conn)
+                heartbeat(conn, job_id=job.id, worker_id=worker_id, lease=DEFAULT_LEASE)
+                current_path = output_path
+                current_sha = output_sha
+                if ocr_result.omitted_pages:
+                    ocr_omitted = True
+                passes_done += 1
+                needs_reaudit = True
+                tools_used.append("ocr")
+                continue
+            output_bytes = output_path.read_bytes()
+            output_sha = sha256_bytes(output_bytes)
+            current_path = output_path
+            current_sha = output_sha
+            if ocr_result.omitted_pages:
+                ocr_omitted = True
+            passes_done += 1
+            needs_reaudit = True
+            tools_used.append("ocr")
             continue
         if action == "describe":
             tokens_used, cost_used = _job_spend(_load_steps(conn, job.id))
@@ -863,6 +957,13 @@ def _describe_for(steps: list[dict[str, Any]], input_sha256: str) -> dict[str, A
     return None
 
 
+def _ocr_for(steps: list[dict[str, Any]], input_sha256: str) -> dict[str, Any] | None:
+    for step in steps:
+        if step["step_name"] == "ocr" and step["input_sha256"] == input_sha256:
+            return step
+    return None
+
+
 def _reaudit_for(steps: list[dict[str, Any]], output_sha256: str) -> dict[str, Any] | None:
     for step in steps:
         if step["step_name"] == "reaudit" and step["input_sha256"] == output_sha256:
@@ -874,7 +975,7 @@ def _job_spend(steps: list[dict[str, Any]]) -> tuple[int, int]:
     tokens = 0
     cost = 0
     for step in steps:
-        if step["step_name"] not in {"describe", "decide"}:
+        if step["step_name"] not in {"describe", "decide", "ocr"}:
             continue
         step_tokens = int(step["prompt_tokens"] or 0) + int(step["completion_tokens"] or 0)
         tokens += step_tokens

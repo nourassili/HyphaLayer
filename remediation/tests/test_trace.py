@@ -80,6 +80,8 @@ def test_figure_job_records_model_span_without_secrets(
                 used = obs.get("tools_used") or []
                 if "reaudit" in allowed:
                     action = "reaudit"
+                elif "ocr" in allowed:
+                    action = "ocr"
                 elif (
                     "describe" in allowed
                     and ("figure_alt_text" in failing or "descriptive_links" in failing)

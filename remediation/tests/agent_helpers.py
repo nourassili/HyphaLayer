@@ -13,6 +13,8 @@ def loop_decide(obs: dict, **kwargs) -> DecideResult:
     used = list(obs.get("tools_used") or [])
     if "reaudit" in allowed:
         action = "reaudit"
+    elif "ocr" in allowed:
+        action = "ocr"
     elif (
         "describe" in allowed
         and ("figure_alt_text" in failing or "descriptive_links" in failing)
