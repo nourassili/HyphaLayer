@@ -11,6 +11,7 @@ from remediation.describe import DescribeError, ModelCall, resolve_model
 from remediation.trace import set_attributes, span
 
 ACTIONS = (
+    "ocr",
     "describe",
     "generate_structure",
     "fix_metadata",
@@ -52,10 +53,13 @@ def allowed_tools(
     has_structure: bool,
     structure_output: bool,
     needs_reaudit: bool,
+    needs_ocr: bool = False,
 ) -> list[str]:
     """Tools the harness will accept for the current file state."""
     if needs_reaudit:
         return ["reaudit"]
+    if needs_ocr:
+        return ["ocr", "stop"]
     allowed = ["describe", "stop"]
     if not has_structure:
         allowed.insert(1, "generate_structure")
@@ -72,17 +76,23 @@ def refuse_reason(
     has_structure: bool,
     structure_output: bool,
     needs_reaudit: bool,
+    needs_ocr: bool = False,
 ) -> str | None:
     """Why the harness refuses this action, or None when it is allowed."""
     allowed = allowed_tools(
         has_structure=has_structure,
         structure_output=structure_output,
         needs_reaudit=needs_reaudit,
+        needs_ocr=needs_ocr,
     )
     if action not in ACTIONS:
         return "the action is not a known tool"
     if needs_reaudit and action != "reaudit":
         return "the next tool after a write must be reaudit"
+    if needs_ocr and action not in {"ocr", "stop", "reaudit"}:
+        return "a scan must be OCRed before any other tool"
+    if action == "ocr" and not needs_ocr:
+        return "ocr runs only when the PDF has too little extractable text"
     if action == "generate_structure" and has_structure:
         return "generate_structure runs only when there is no structure tree"
     if action == "fix_metadata" and not has_structure:
@@ -109,6 +119,7 @@ def observation(
     needs_reaudit: bool,
     last_refusal: str | None = None,
     fixable: list[str] | None = None,
+    needs_ocr: bool = False,
 ) -> dict[str, Any]:
     payload = {
         "audit_summary": audit_summary,
@@ -119,6 +130,7 @@ def observation(
         "has_structure_tree": has_structure,
         "structure_generator_output": structure_output,
         "needs_reaudit": needs_reaudit,
+        "needs_ocr": needs_ocr,
     }
     if last_refusal:
         payload["last_refusal"] = last_refusal

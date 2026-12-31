@@ -25,6 +25,9 @@ def test_allowed_tools_follow_the_file_state() -> None:
         "stop",
     ]
     assert allowed_tools(has_structure=True, structure_output=False, needs_reaudit=True) == ["reaudit"]
+    assert allowed_tools(
+        has_structure=False, structure_output=False, needs_reaudit=False, needs_ocr=True
+    ) == ["ocr", "stop"]
     assert (
         refuse_reason(
             "fix_metadata",
@@ -227,10 +230,8 @@ def test_no_model_text_pdf_still_follows_the_code_loop(
 
 
 def test_scan_still_stops_before_any_writer(
-    conn: psycopg.Connection, blobs: BlobStore, monkeypatch
+    conn: psycopg.Connection, blobs: BlobStore
 ) -> None:
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    install_loop_decide(monkeypatch)
     client = create_client(conn, name="myceliacheck")
     job = enqueue(
         conn,

@@ -178,7 +178,7 @@ def _score_job(
     cost = sum(
         int(step["cost_micros"] or 0)
         for step in steps
-        if step["step_name"] in {"describe", "decide"}
+        if step["step_name"] in {"describe", "decide", "ocr"}
     )
     pages = int(manifest_row["pages"] or 0)
     status = str(job["status"])

@@ -533,6 +533,17 @@ def _add_page_bookmarks(pdf: Any) -> None:
             outline.root.append(pikepdf.OutlineItem(f"Page {page_num + 1}", page_num))
 
 
+def needs_ocr(path: Path) -> bool:
+    """True when the PDF has too little extractable text to tag."""
+    try:
+        reader = PdfReader(str(path))
+    except Exception:
+        return False
+    if getattr(reader, "is_encrypted", False):
+        return False
+    return _text_chars(reader) < MIN_TEXT_CHARS
+
+
 def _blocked_reason(path: Path) -> tuple[str, str] | None:
     try:
         reader = PdfReader(str(path))
